@@ -1,5 +1,6 @@
 """Word error rate, per-word delay and the HTML report."""
 import html
+import re
 from difflib import SequenceMatcher
 
 import numpy as np
@@ -7,8 +8,13 @@ import numpy as np
 from engines import norm
 
 
+def split(words):
+    """Hyphens: "bem-vindos" and "bem vindos" must count as the same words."""
+    return [p for w in words for p in re.split(r"(?<=[-–])", w) if norm(p)]
+
+
 def clean(words):
-    return [n for n in (norm(w) for w in words) if n]
+    return [norm(w) for w in split(words)]
 
 
 def wer(reference, hypothesis):
@@ -38,7 +44,7 @@ def delays(timed_reference, shown):
 def marked(reference, hypothesis):
     """Hypothesis as HTML, highlighting what differs from the reference."""
     ref = clean(reference)
-    hyp = [w for w in hypothesis if norm(w)]
+    hyp = split(hypothesis)
     m = SequenceMatcher(None, ref, [norm(w) for w in hyp], autojunk=False)
     out = []
     for op, a1, a2, b1, b2 in m.get_opcodes():

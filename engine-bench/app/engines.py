@@ -180,28 +180,29 @@ class Whisper:
         special = tok.convert_tokens_to_ids("<|endoftext|>")
         result, ids, span = [], [], []
 
-        def flush():
+        def flush(end):
             if ids:
                 text = tok.decode(ids)
                 if text.strip():
-                    result.append([text, offset + min(span[0], seconds), offset + min(span[-1], seconds)])
+                    result.append([text, offset + min(span[0], seconds), offset + min(end, seconds)])
 
+        # Whisper gives the start of each token, so a word ends where the next token starts.
         for i, t in zip(seq, times):
-            if i >= special:
-                continue
-            if tok.convert_ids_to_tokens(i).startswith("Ġ") and ids:
-                flush()
+            new_word = i >= special or tok.convert_ids_to_tokens(i).startswith("\u0120")
+            if new_word and ids:
+                flush(t)
                 ids, span = [], []
-            ids.append(i)
-            span.append(t)
-        flush()
+            if i < special:
+                ids.append(i)
+                span.append(t)
+        flush(seconds)
         return result
 
     def run(self, audio, lang, mode, show):
         step, total = self.STEP[mode], len(audio) / SR
         clock = Clock()
         col = Collector(clock, show)
-        begin, done, prev, last_end = 0.0, 0.0, [], 0.0
+        begin, done, prev, last_end = 0.0, 0.0, [], -1.0
 
         def commit(items):
             nonlocal last_end
