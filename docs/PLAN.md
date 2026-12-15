@@ -1,6 +1,6 @@
 # CAPSHOW v1 plan
 
-**Status, 0.5.0:** everything below is in except Blackmagic, the long soak test on real hardware, and the choice of a larger model for stronger machines.
+**Status, 0.5.0:** everything below is in except trying Blackmagic on a real card, the long soak test on real hardware, and the choice of a larger model for stronger machines.
 
 ## Decisions
 
@@ -32,7 +32,7 @@ English to Portuguese and Portuguese to English, running locally. Each output sh
 
 The web page is served by the app on the local network and opens as a browser input in vMix, OBS or similar, or in any browser. It uses the style of the event, has one address per language, and the user picks which network card it listens on. If the connection drops it recovers by itself.
 
-Blackmagic devices are detected automatically and every input and output is listed. Key + fill is offered only when the device reports support for it.
+Blackmagic devices are detected automatically and every input and output is listed. Key + fill from one device is offered only when the device reports support for it; any two outputs can also be paired.
 
 ## Caption style
 

@@ -42,8 +42,8 @@ struct FakeMode : Com<IDeckLinkDisplayMode> {
     FakeMode(BMDDisplayMode m) : m(m) {
         char c[3] = {(char)((uint32_t)m >> 8), (char)m, 0};
         int fps = atoi(c);
-        bool uhd = (char)((uint32_t)m >> 24) == '4', small = (char)((uint32_t)m >> 24) == 'h', i = (char)((uint32_t)m >> 16) == 'i';
-        w = uhd ? 3840 : small ? 1280 : 1920, h = uhd ? 2160 : small ? 720 : 1080;
+        bool uhd = (char)((uint32_t)m >> 24) == '4', hd720 = (char)((uint32_t)m >> 24) == 'h', i = (char)((uint32_t)m >> 16) == 'i';
+        w = uhd ? 3840 : hd720 ? 1280 : 1920, h = uhd ? 2160 : hd720 ? 720 : 1080;
         if (fps % 10 == 9) d = 1001, fps++;
         s = (i ? fps / 2 : fps) * 1000;
     }
