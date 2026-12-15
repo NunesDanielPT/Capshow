@@ -1,0 +1,17 @@
+name: languages
+# Checks that every downloadable language really translates.
+on:
+  push:
+    branches: [main]
+    paths: ["app/langs.py", "tests/languages.py", ".github/workflows/languages.yml"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -q torch --index-url https://download.pytorch.org/whl/cpu && pip install -q transformers==5.27.1 sentencepiece sacremoses accelerate
+      - run: python tests/languages.py
