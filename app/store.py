@@ -14,8 +14,11 @@ from render import STYLE
 DATA = Path(os.environ.get("CAPSHOW_DATA") or Path(__file__).resolve().parent.parent / "dados")
 SESSIONS = DATA / "transcricoes"
 MACHINE = dict(audio=dict(kind="device", device="", channels=[0], url="", gain=0), ui="",
-               voice=dict(on=False, device="", volume=80, name="pt-homem"),
-               listen=dict(device="", volume=70),
+               voice=dict(on=False, name="pt-homem"),
+               listen=dict(device="", volume=70, src="input"),
+               mix=dict(input=dict(db=0, mute=False), voice=dict(db=0, mute=False), master=dict(db=0, mute=False), duck=False, duckDb=-15,
+                        card=dict(on=True, src="voice", db=0, device=""), ndi=dict(on=False, src="master", db=0),
+                        hdmi=dict(on=False, src="master", db=0, device=""), web=dict(on=False, src="master", db=0)),
                ndi=dict(on=False, name="CAPSHOW", content="original"),
                web=dict(on=False, ip="0.0.0.0", port=8711),
                hdmi=dict(monitor="", content="original", key="#00B140"), event="")
@@ -24,6 +27,11 @@ MACHINE = dict(audio=dict(kind="device", device="", channels=[0], url="", gain=0
 def new_event(name):
     return dict(id=str(time.time_ns()), name=name, lang="pt", target="en", translate=True, mode="rapido", clearAfter=6,
                 terms=[], style=dict(STYLE))
+
+
+def merge(base, saved):
+    """Saved values over the defaults, at any depth, so new versions can add settings."""
+    return {k: merge(v, saved.get(k) if isinstance(saved.get(k), dict) else {}) if isinstance(v, dict) else saved.get(k, v) for k, v in base.items()}
 
 
 class Settings:
@@ -37,8 +45,10 @@ class Settings:
             pass
         except ValueError:
             self.path.replace(self.path.with_suffix(".estragado.json"))
-        self.machine = {k: ({**v, **d.get("machine", {}).get(k, {})} if isinstance(v, dict) else d.get("machine", {}).get(k, v))
-                        for k, v in MACHINE.items()}
+        saved = d.get("machine", {})
+        self.machine = merge(MACHINE, saved)
+        if "mix" not in saved and saved.get("voice", {}).get("device"):  # 0.3 kept the voice output here
+            self.machine["mix"]["card"]["device"] = saved["voice"]["device"]
         self.events = d.get("events") or [new_event("Evento 1")]
         for e in self.events:
             for k, v in new_event("").items():

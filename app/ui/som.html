@@ -1,0 +1,17 @@
+<!doctype html><html lang="pt-PT"><meta charset="utf-8"><title>CAPSHOW</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{height:100%;margin:0}body{display:grid;place-content:center;justify-items:center;gap:22px;background:#2c2e30;color:#f5f4ef;font:18px/1.4 "Segoe UI",system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box}
+button{font:inherit;font-weight:700;font-size:22px;background:#f5f4ef;color:#222;border:0;border-radius:6px;padding:18px 34px}button.on{background:#ffd84a}
+p{margin:0;max-width:30ch;color:#bcc0c2}label{display:grid;gap:8px;width:min(320px,80vw)}input{accent-color:#ffd84a}</style>
+<button id="b"></button><label><span id="v"></span><input id="vol" type="range" min="0" max="100" value="80"></label><p id="s"></p>
+<script src="/som.js"></script>
+<script>
+const pt = navigator.language.startsWith('pt'), L = (a, b) => pt ? a : b, b = document.getElementById('b'), s = document.getElementById('s');
+document.getElementById('v').textContent = L('Volume', 'Volume');
+let player = null;
+const paint = t => { b.textContent = player ? L('Parar', 'Stop') : L('Ouvir', 'Listen'); b.className = player ? 'on' : ''; s.textContent = t ?? (player ? '' : L('Usa auscultadores.', 'Use headphones.')); };
+b.onclick = () => { if (player) { player.stop(); player = null; paint(); } else { player = capshowSound({light: true, volume: vol.value / 100, onstate: ok => player && paint(ok ? L('Ligado', 'Connected') : L('A ligar…', 'Connecting…'))}); paint(L('A ligar…', 'Connecting…')); } };
+const vol = document.getElementById('vol');
+vol.oninput = () => player?.volume(vol.value / 100);
+paint();
+</script></html>

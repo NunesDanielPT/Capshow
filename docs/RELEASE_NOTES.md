@@ -1,8 +1,9 @@
-- Fixed: "Listen to input" was refused by some sound cards. CAPSHOW now tries three Windows sound systems and uses the first that works
-- Level meters instead of the waveform, and an input volume you can change while live
-- Spoken translation: an artificial voice reads each translation on the output you choose (optional download)
-- Ten more languages to listen to and translate, downloaded from Settings with a live log
-- Interface in Portuguese and English
-- About page with a short tutorial, and updates from GitHub inside the app
+- Sound desk: input, translator and master with faders, mutes and meters
+- Sound on every output: sound card, NDI, HDMI and the web page, each with its own source and level
+- Listen to the input, the translator or the master, just for you
+- Optional: lower the input while the translator speaks
+- Sound page for phones, so people in the room can hear the translation on their own headphones
+- Upright meters beside the preview
+- New Settings, by category, with cards, screens and languages shown directly
 
-Update from ShowKit or install over the previous version. The engines already on your computer are kept.
+Update from ShowKit or from the yellow button in the app. Nothing already downloaded is downloaded again.

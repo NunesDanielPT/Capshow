@@ -7,8 +7,9 @@ Live captions and translation for events on Windows. Speech from the sound desk,
 ## Features
 
 - **Audio:** sound card, Dante Virtual Soundcard, or a stream (SRT, RTMP, RTSP, UDP, HTTPS and pages such as YouTube). Locked while live.
-- **Input:** stereo meters, input volume and headphone listening, all usable while live.
-- **Spoken translation:** an artificial voice reads each translation on any sound output or Dante, in Portuguese, English, French or German (optional download).
+- **Sound desk:** input, translator and master channels with faders, mutes and meters. Each output (sound card, NDI, HDMI, web page) gets the master, only the input or only the translator, at its own level. The operator listens to any of them without touching the outputs. Optional ducking lowers the input while the translator speaks.
+- **Sound on phones:** `/som` on the web page lets people in the room hear the translation on their own headphones.
+- **Spoken translation:** an artificial voice reads each translation in Portuguese, English, French or German (optional download).
 - **More languages:** Spanish, French, German, Italian, Dutch, Polish, Romanian, Swedish, Ukrainian and Russian, downloaded from Settings with a live log.
 - **Interface** in Portuguese and English, with a short tutorial and updates from GitHub inside the app.
 - **Outputs, switchable while live:** NDI with transparency, a transparent web page for vMix or OBS, and fullscreen HDMI on a key colour. NDI and HDMI each show the original, the translation or both, and the web page has one address for each.
@@ -23,7 +24,7 @@ Install from ShowKit, or from [Releases](https://github.com/NunesDanielPT/Capsho
 
 ## Use in vMix
 
-Turn on **Página web**, copy the address, then Add Input > Web Browser at 1920 x 1080. Addresses end in `/legendas/original`, `/legendas/traducao` or `/legendas/ambos`.
+Turn on **Página web**, copy the address, then Add Input > Web Browser at 1920 x 1080. Addresses end in `/legendas/original`, `/legendas/traducao` or `/legendas/ambos`. Add `?som` to carry the desk's sound too.
 
 ## Not there yet
 

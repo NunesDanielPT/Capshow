@@ -110,7 +110,7 @@ async def main():
             if cable_out and cable_in:
                 # Sound goes out to the cable and comes back as an input card.
                 await cmd("audio", kind="stream", url="http://127.0.0.1:9920/en.wav")
-                await cmd("listen", device=cable_out, on=True, volume=100)
+                await cmd("listen", device=cable_out, on=True, volume=100, src="input")
                 heard = await asyncio.to_thread(record, cable_in, 5)
                 print("listening through", st["listen"], "peak", heard)
                 bad += ["listen"] * (heard < 0.02 or not st["listen"]["on"])
@@ -123,7 +123,8 @@ async def main():
                 await asyncio.sleep(3)
                 print("card input", st["source"])
                 bad += ["card input"] * (not st["source"]["ok"])
-                await cmd("voice", device=cable_out, volume=100, name="en-mulher", on=True)
+                await cmd("mix", ch="card", device=cable_out, src="voice", db=0, on=True)
+                await cmd("voice", name="en-mulher", on=True)
                 for _ in range(90):
                     await asyncio.sleep(1)
                     if st["voice"]["state"] != "loading":
@@ -139,6 +140,8 @@ async def main():
                     break
             print("update", st["update"])
             bad += ["update"] * (st["update"]["state"] != "pronta")
+            for out in ("ndi", "web"):
+                await cmd("mix", ch=out, src="master", on=True)
             for lang, (_, lines) in TEXT.items():
                 await cmd("event", lang=lang, target="es" if lang == "pt" else "pt")
                 await cmd("audio", kind="stream", url=f"http://127.0.0.1:9920/{lang}.wav")
@@ -152,6 +155,14 @@ async def main():
                     async for m in out:
                         pictures.append(len(m.data))
                 asyncio.create_task(watch())
+                sound = []
+                air = await s.ws_connect("http://127.0.0.1:8711/ws/som")
+
+                async def hear():
+                    import numpy as np
+                    async for m in air:
+                        sound.append(int(np.abs(np.frombuffer(m.data, "<i2").astype(int)).max()))
+                asyncio.create_task(hear())
                 spoken = asyncio.create_task(asyncio.to_thread(record, cable_in, 25)) if cable_in and lang == "en" else None
                 with wave.open(str(WORK / f"{lang}.wav")) as w:
                     length = w.getnframes() / w.getframerate()
@@ -169,6 +180,9 @@ async def main():
                     if st["state"] == "parado":
                         break
                 await out.close()
+                await air.close()
+                print("web sound", len(sound), "packets, peak", max(sound or [0]))
+                bad += ["web sound"] * (len(sound) < 200 or max(sound or [0]) < 3000)
                 sid = (await (await s.get(base + "/api/sessions")).json())[0]["id"]
                 rows = (await (await s.get(f"{base}/api/sessions/{sid}")).json())["rows"]
                 rate = wer(" ".join(lines), " ".join(r["text"] for r in rows))
@@ -207,6 +221,7 @@ def record(name, seconds):
 def ndi(bad):
     """Receive our own source, like vMix would."""
     import numpy as np
+    from cyndilib.audio_frame import AudioRecvFrame
     from cyndilib.finder import Finder
     from cyndilib.receiver import ReceiveFrameType, Receiver
     from cyndilib.video_frame import VideoRecvFrame
@@ -220,13 +235,21 @@ def ndi(bad):
         r = Receiver(color_format=RecvColorFormat.BGRX_BGRA, bandwidth=RecvBandwidth.highest)
         v = VideoRecvFrame()
         r.set_video_frame(v)
+        au = AudioRecvFrame()
+        r.set_audio_frame(au)
         r.set_source(f.get_source(names[0]))
-        end, n = time.time() + 5, 0
+        end, n, loud, got = time.time() + 5, 0, 0.0, 0
         while time.time() < end:
-            if r.receive(ReceiveFrameType.recv_video, 200) == ReceiveFrameType.recv_video:
+            kind = r.receive(ReceiveFrameType.recv_video | ReceiveFrameType.recv_audio, 200)
+            if kind == ReceiveFrameType.recv_audio:
+                a = np.zeros((au.num_channels, au.num_samples), np.float32)
+                au.fill_read_data(a)
+                got, loud = got + a.shape[1], max(loud, float(np.abs(a).max()))
+            if kind == ReceiveFrameType.recv_video:
                 n, last = n + 1, np.array(v)  # reading frees the slot for the next frame
         print("ndi", names, n, "frames in 5 s", v.get_resolution())
-        bad += ["ndi frames"] * (n < 60)
+        print("ndi sound", round(got / 48000, 2), "s, peak", round(loud, 3))
+        bad += ["ndi frames"] * (n < 60) + ["ndi sound"] * (got < 3 * 48000 or loud < 0.05)
 
 
 if __name__ == "__main__":

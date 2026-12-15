@@ -10,7 +10,7 @@
   <svg class="mark" viewBox="0 0 34 26" aria-hidden="true"><rect y="4" width="34" height="7" rx="1.5" fill="currentColor"/><rect x="6" y="15" width="22" height="7" rx="1.5" class="two"/></svg>
   <select id="event" aria-label="Evento"></select>
   <nav id="tabs">
-    <button data-tab="direto">Direto</button><button data-tab="aspeto">Aspeto</button><button data-tab="termos">Termos</button>
+    <button data-tab="direto">Direto</button><button data-tab="som">Mesa</button><button data-tab="aspeto">Aspeto</button><button data-tab="termos">Termos</button>
     <button data-tab="transcricoes">Transcrições</button><button data-tab="definicoes">Definições</button><button data-tab="sobre">Sobre</button>
   </nav>
   <button id="newversion" hidden></button>
@@ -22,22 +22,30 @@
 <main>
 <section id="direto">
   <div class="left">
-    <div class="monitor" id="air"><iframe title="O que está no ar" tabindex="-1"></iframe><p class="over" id="airnote"></p></div>
+    <div class="stage">
+      <div class="monitor" id="air"><iframe title="O que está no ar" tabindex="-1"></iframe><p class="over" id="airnote"></p></div>
+      <div class="meters" role="img" aria-label="Níveis de som">
+        <div><div class="vu" data-vu="input"></div><span>Entrada</span><output id="db" title="Pico do som a entrar"></output></div>
+        <div><div class="vu" data-vu="voice"></div><span>Tradutor</span></div>
+        <div><div class="vu" data-vu="master"></div><span>Master</span></div>
+        <div class="scale" aria-hidden="true"></div>
+      </div>
+    </div>
     <div class="under">
       <div class="group"><span>A ver</span><div class="seg" id="view"><button data-v="original">Original</button><button data-v="traducao">Tradução</button><button data-v="ambos">Ambos</button></div></div>
       <div class="group"><span>Fundo</span><div class="seg" id="back"><button data-v="escuro">Escuro</button><button data-v="claro">Claro</button><button data-v="cor">Chroma</button></div></div>
     </div>
     <div class="input">
-      <div class="vus" role="img" aria-label="Nível do som a entrar"><div class="vu"><i></i><b></b></div><div class="vu"><i></i><b></b></div><div class="scale" aria-hidden="true"></div></div>
-      <output id="db" title="Pico do som a entrar"></output>
       <div class="knob"><label for="gain">Volume de entrada</label><output id="gaindb"></output><input id="gain" type="range" min="-30" max="30" step="0.5" title="Duplo clique para voltar a 0 dB"></div>
-      <div class="knob ear"><button id="listen" aria-pressed="false" title="Tecla O">Ouvir entrada</button><input id="volume" type="range" min="0" max="100" aria-label="Volume da escuta"></div>
+      <button id="listen" aria-pressed="false" title="Tecla O"></button>
+      <div class="seg" id="earsrc"><button data-v="input">Entrada</button><button data-v="voice">Tradutor</button><button data-v="master">Master</button></div>
+      <input id="volume" type="range" min="0" max="100" aria-label="Volume da escuta">
     </div>
     <div class="sound"><p id="soundnote"></p><div class="group push"><button id="clear" title="Tecla L">Limpar</button><button id="hide" title="Tecla E">Esconder legendas</button></div></div>
     <div class="outs">
       <article id="o-ndi"><label class="switch"><input type="checkbox"><span>NDI</span></label><select aria-label="Conteúdo do NDI"></select><p></p></article>
       <article id="o-web"><label class="switch"><input type="checkbox"><span>Página web</span></label><select aria-label="Endereço a copiar"></select><p></p></article>
-      <article id="o-voice"><label class="switch"><input type="checkbox"><span>Voz</span></label><input type="range" min="0" max="100" aria-label="Volume da voz"><p></p></article>
+      <article id="o-voice"><label class="switch"><input type="checkbox"><span>Voz</span></label><button id="todesk">Mesa</button><p></p></article>
       <article id="o-hdmi"><label class="switch"><input type="checkbox"><span>HDMI</span></label><select aria-label="Conteúdo do HDMI"></select><p></p></article>
     </div>
   </div>
@@ -48,6 +56,8 @@
     <div class="export" id="exportnow"><span>Guardar</span></div>
   </div>
 </section>
+
+<section id="som"><div class="desk" id="desk"></div></section>
 
 <section id="aspeto">
   <div class="left"><div class="monitor" id="sample"><iframe title="Exemplo do aspeto" tabindex="-1"></iframe></div>
@@ -66,7 +76,7 @@
   <div class="page wide"><div><h1>Transcrições</h1><ul id="sessions"></ul></div><div id="reader"></div></div>
 </section>
 
-<section id="definicoes"><div class="page" id="settings"></div></section>
+<section id="definicoes"><nav id="cats" aria-label="Definições"></nav><div class="page" id="settings"></div></section>
 
 <section id="sobre"><div class="page" id="about"></div></section>
 </main>

@@ -30,4 +30,11 @@ function show(buf) {
   ws.onmessage = e => show(e.data);
   ws.onclose = () => { show(null); setTimeout(open, 1000); };  // an old caption must not stay on air
 })();
+// ?som also plays the desk's web output. vMix and OBS start it alone; a normal browser needs one click.
+if (q.has('som')) {
+  const j = document.createElement('script');
+  j.src = '/som.js';
+  j.onload = () => { const p = capshowSound(); addEventListener('pointerdown', () => p.volume(1), {once: true}); };
+  document.head.append(j);
+}
 </script></html>

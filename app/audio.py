@@ -1,4 +1,4 @@
-"""Audio sources and playback. A source calls sink(mono float32 at 16 kHz, levels) from its own thread."""
+"""Audio sources and playback. A source calls sink(stereo float32 at 48 kHz) from its own thread."""
 import queue
 import re
 import subprocess
@@ -93,24 +93,37 @@ def open_card(name, kind, make):
     raise RuntimeError(tr("o Windows não a deixou abrir"))
 
 
+class Resample:
+    """Sample-rate converter for packed stereo (n x 2) or mono (n) float32."""
+
+    def __init__(self, rate_in, rate_out, channels_in=2, channels_out=2):
+        import av
+        self.av, self.rate, self.ci, self.co = av, rate_in, "mono" if channels_in == 1 else "stereo", channels_out
+        self.res = av.AudioResampler(format="flt", layout="mono" if channels_out == 1 else "stereo", rate=rate_out)
+
+    def __call__(self, x):
+        f = self.av.AudioFrame.from_ndarray(np.ascontiguousarray(x, np.float32).reshape(1, -1), format="flt", layout=self.ci)
+        f.sample_rate = self.rate
+        out = [r.to_ndarray().reshape(-1) for r in self.res.resample(f)]
+        out = np.concatenate(out) if out else np.zeros(0, np.float32)
+        return out if self.co == 1 else out.reshape(-1, 2)
+
+
 class Speaker:
-    """Plays sound on a chosen output. `live` keeps only the newest sound; otherwise nothing is skipped."""
+    """Plays 48 kHz stereo blocks on a chosen output card."""
     AHEAD = 0.12  # seconds kept in hand, against small gaps
 
-    def __init__(self, name, volume, status, rate=SR, live=True):
-        self.name, self.volume, self.status, self.rate, self.live = name, volume, status, rate, live
-        self.queue, self.closed, self.lock = queue.Queue(), threading.Event(), threading.Lock()
-        self.buf, self.waiting, self.out_rate = np.zeros(0, np.float32), 0, 48000
+    def __init__(self, name, status):
+        self.name, self.status = name, status
+        self.queue, self.closed, self.lock = queue.Queue(500), threading.Event(), threading.Lock()
+        self.buf, self.rate = np.zeros((0, 2), np.float32), 48000
         threading.Thread(target=self._run, daemon=True).start()
 
     def push(self, x):
-        with self.lock:
-            self.waiting += len(x)
-        self.queue.put(x)
-
-    def left(self):
-        """Seconds still to be played."""
-        return self.waiting / self.rate + len(self.buf) / self.out_rate
+        try:
+            self.queue.put_nowait(x)
+        except queue.Full:
+            pass
 
     def close(self):
         self.closed.set()
@@ -118,38 +131,39 @@ class Speaker:
     def _run(self):
         stream = None
         try:
-            import av
             import sounddevice as sd
             playing = [False]
 
             def cb(out, frames, t, flags):
                 out[:] = 0
                 with self.lock:
-                    if not playing[0] and len(self.buf) < self.AHEAD * self.out_rate and (self.live or self.waiting or not len(self.buf)):
+                    if not playing[0] and len(self.buf) < self.AHEAD * self.rate:
                         return
                     part, self.buf = self.buf[:frames], self.buf[frames:]
                 playing[0] = len(part) == frames
-                out[:len(part)] = np.clip(part * (self.volume / 100) ** 2, -1, 1)[:, None]
-            stream, name, self.out_rate = open_card(self.name, "output", lambda i, c, r: sd.OutputStream(
+                if out.shape[1] == 1:
+                    out[:len(part), 0] = part.mean(axis=1)
+                else:
+                    out[:len(part), :2] = part
+            stream, name, self.rate = open_card(self.name, "output", lambda i, c, r: sd.OutputStream(
                 device=i, channels=c, samplerate=r, dtype="float32", callback=cb))
-            res = av.AudioResampler(format="flt", layout="mono", rate=self.out_rate)
+            res = Resample(48000, self.rate)
             self.status(True, name)
             while not self.closed.is_set():
                 try:
                     x = self.queue.get(timeout=0.3)
                 except queue.Empty:
-                    if not stream.active:
-                        raise RuntimeError(tr("foi desligada"))
+                    x = None
+                if not stream.active:
+                    raise RuntimeError(tr("foi desligada"))
+                if x is None:
                     continue
-                f = av.AudioFrame.from_ndarray(x.reshape(1, -1).astype(np.float32), format="flt", layout="mono")
-                f.sample_rate = self.rate
-                new = [r.to_ndarray().reshape(-1) for r in res.resample(f)]
+                new = res(x)
                 with self.lock:
-                    self.waiting -= len(x)
-                    self.buf = np.concatenate([self.buf, *new])
+                    self.buf = np.concatenate([self.buf, new])
                     # Never drift behind the room: keep only the newest sound.
-                    if self.live and len(self.buf) > 0.6 * self.out_rate:
-                        self.buf = self.buf[-int(self.AHEAD * 2 * self.out_rate):]
+                    if len(self.buf) > 0.5 * self.rate:
+                        self.buf = self.buf[-int(self.AHEAD * 1.5 * self.rate):]
         except Exception as e:
             print("speaker:", repr(e), flush=True)
             why = str(e) if isinstance(e, RuntimeError) else tr("o Windows não a deixou abrir")
@@ -157,11 +171,6 @@ class Speaker:
         finally:
             if stream:
                 stream.close()
-
-
-def levels(a):
-    """(peak, rms) for up to two channels; a = samples x channels."""
-    return [(float(np.abs(a[:, c]).max()), float(np.sqrt(np.mean(a[:, c] ** 2)))) for c in range(min(2, a.shape[1]))] if len(a) else []
 
 
 class Source:
@@ -181,7 +190,6 @@ class Device(Source):
         super().__init__(sink, status)
 
     def _run(self):
-        import av
         import sounddevice as sd
         while not self.closed.is_set():
             stream = None
@@ -197,7 +205,7 @@ class Device(Source):
                         pass
                 stream, _, rate = open_card(self.name, "input", lambda i, c, r: sd.InputStream(
                     device=i, channels=c, samplerate=r, dtype="float32", blocksize=r // 20, callback=cb))
-                res = av.AudioResampler(format="flt", layout="mono", rate=SR)
+                res = Resample(rate, 48000)
                 self.status(True, "")
                 while not self.closed.is_set():
                     try:
@@ -206,10 +214,8 @@ class Device(Source):
                         if time.monotonic() - last[0] > 3:
                             raise RuntimeError(tr("deixou de enviar áudio"))
                         continue
-                    f = av.AudioFrame.from_ndarray(a.mean(axis=1).reshape(1, -1).astype(np.float32), format="flt", layout="mono")
-                    f.sample_rate = rate
-                    for k, x in enumerate(res.resample(f)):
-                        self.sink(x.to_ndarray().reshape(-1).astype(np.float32), levels(a) if k == 0 else [])
+                    # Two channels stay left and right. Any other number is mixed to both sides.
+                    self.sink(res(a if a.shape[1] == 2 else np.repeat(a.mean(axis=1, keepdims=True), 2, axis=1)))
             except Exception as e:
                 print("device:", repr(e), flush=True)
                 why = str(e) if isinstance(e, RuntimeError) else tr("o Windows não a deixou abrir")
@@ -288,7 +294,7 @@ class Stream(Source):
                 cmd = [exe, "-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"]
                 if url.startswith("http") and headers:
                     cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
-                cmd += ["-i", "pipe:0" if piped else url, "-vn", "-ac", "2", "-ar", str(SR), "-f", "f32le", "pipe:1"]
+                cmd += ["-i", "pipe:0" if piped else url, "-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"]
                 if self.closed.is_set():
                     return
                 if piped:
@@ -318,7 +324,7 @@ class Stream(Source):
                 threading.Thread(target=watchdog, daemon=True).start()
                 t0, sent = None, 0
                 while not self.closed.is_set():
-                    raw = self.proc.stdout.read(SR // 20 * 8)
+                    raw = self.proc.stdout.read(48000 // 20 * 8)
                     beat[0] = time.monotonic()
                     if len(raw) < 8:
                         break
@@ -326,10 +332,10 @@ class Stream(Source):
                         got, t0 = True, time.monotonic()
                         self.status(True, "")
                     a = np.frombuffer(raw[:len(raw) // 8 * 8], np.float32).reshape(-1, 2)
-                    self.sink(a.mean(axis=1), levels(a))
+                    self.sink(a)
                     sent += len(a)
                     # Recordings arrive faster than real time: hold them to the clock.
-                    ahead = sent / SR - (time.monotonic() - t0)
+                    ahead = sent / 48000 - (time.monotonic() - t0)
                     if ahead > 0.3:
                         self.closed.wait(ahead - 0.3)
                     elif ahead < -2:

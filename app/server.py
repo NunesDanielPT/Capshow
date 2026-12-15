@@ -16,6 +16,7 @@ from aiohttp import WSMsgType, web
 import audio
 import i18n
 import langs
+import mixer
 import render
 import store
 from i18n import tr
@@ -62,12 +63,15 @@ class App:
         self.script, self.rows, self.next_id, self.live_since = None, [], 1, None
         self.proc, self.test_stream, self.pending = None, False, []
         self.ear, self.ear_msg = None, ""
-        self.lv = [[0.0, 0.0], [0.0, 0.0]]
-        self.channels = 1
+        self.desk = mixer.Mixer(self.set)
+        self.desk.start()
+        self.cards, self.card_msg = {}, {"card": "", "hdmi": ""}
+        self.hearers = {}  # browser listeners: queue -> quality
+        self.heard = []
         i18n.current[0] = self.set.machine["ui"] or "pt"
         self.pack = dict(id="", state="", log=[], pct=None)
         self.pack_proc = None
-        self.mouth, self.mouth_proc, self.mouth_state, self.mouth_msg, self.speaking = None, None, "off", "", 0
+        self.mouth_proc, self.mouth_state, self.mouth_msg, self.speaking = None, "off", "", 0
         self.update = dict(state="", latest="", pct=0, path="", text="")
 
     # ---------- engine ----------
@@ -210,14 +214,21 @@ class App:
         if self.src:
             self.src.close()
         self.src, self.src_key, self.src_ok, self.src_msg = None, key, False, ""
-        self.lv = [[0.0, 0.0], [0.0, 0.0]]
-        self.channels = 1
+        self.desk.input.clear()
         if key:
             loop, token = asyncio.get_running_loop(), object()
             self.token = token
 
-            def sink(x, lv):
-                loop.call_soon_threadsafe(lambda: self.on_audio(x, lv) if self.token is token else None)
+            down = audio.Resample(48000, audio.SR, 2, 1)
+
+            def sink(x):
+                # The input volume acts before everything: meters, desk and engine.
+                g = 10 ** (self.set.machine["audio"]["gain"] / 20)
+                x = np.clip(x * g, -1, 1) if g != 1 else x
+                if self.token is token:
+                    self.desk.input.push(x)
+                    y = down(x)
+                    loop.call_soon_threadsafe(lambda: self.on_audio(y) if self.token is token else None)
 
             def status(ok, msg):
                 loop.call_soon_threadsafe(lambda: self.on_source(ok, msg) if self.token is token else None)
@@ -228,39 +239,99 @@ class App:
         self.src_ok, self.src_msg = ok, msg
         self.push_state()
 
+    def speaker(self, device, done):
+        """A card for the desk. done(ok, message) arrives on the event loop."""
+        loop = asyncio.get_running_loop()
+        return audio.Speaker(device, lambda ok, msg: loop.call_soon_threadsafe(done, ok, msg))
+
     def listen(self, on):
         if self.ear:
             self.ear.close()
         self.ear, self.ear_msg = None, ""
-        if not on:
-            return
-        loop, token = asyncio.get_running_loop(), object()
-        self.ear_token = token
-
-        def status(ok, msg):
-            def do():
-                if self.ear_token is token and self.ear:
+        if on:
+            def done(ok, msg):
+                if self.ear is ear:
                     self.ear_msg = msg
                     if not ok:
-                        self.ear = None
+                        self.ear = self.desk.ear = None
                     self.push_state()
-            loop.call_soon_threadsafe(do)
-        s = self.set.machine["listen"]
-        self.ear = audio.Speaker(s["device"], s["volume"], status)
+            ear = self.ear = self.speaker(self.set.machine["listen"]["device"], done)
+        self.desk.ear = self.ear
 
-    def on_audio(self, x, lv):
-        # The input volume acts before everything: meters, listening and engine.
-        gain = 10 ** (self.set.machine["audio"]["gain"] / 20)
-        if gain != 1:
-            x = np.clip(x * gain, -1, 1)
-        if lv:
-            self.channels = len(lv)
-        for have, (peak, rms) in zip(self.lv, lv):
-            have[0], have[1] = max(have[0], peak * gain), max(have[1], rms * gain)
-            if peak * gain > 0.003:
-                self.quiet_since = time.monotonic()
-        if self.ear:
-            self.ear.push(x)
+    def apply_mix(self):
+        """Open what the desk needs and close what it does not."""
+        m = self.set.machine["mix"]
+        for name in ("card", "hdmi"):
+            o = m[name]
+            # Nothing to play yet: do not hold a card open for a voice that is off.
+            want = o["on"] and (o["src"] != "voice" or self.set.machine["voice"]["on"]) and (name == "card" or o["device"])
+            have = self.cards.get(name)
+            if have and (not want or have.name != o["device"]):
+                self.desk.route(name, None)
+                have.close()
+                self.cards.pop(name)
+                have = None
+            if not want:
+                self.card_msg[name] = ""
+            elif not have:
+                self.card_msg[name] = ""
+
+                def done(ok, msg, name=name):
+                    if self.cards.get(name) is sp[0]:
+                        self.card_msg[name] = "" if ok else msg
+                        if not ok:
+                            self.desk.route(name, None)
+                            self.cards.pop(name)
+                        self.push_state()
+                sp = [self.speaker(o["device"], done)]
+                self.cards[name] = sp[0]
+                self.desk.route(name, sp[0].push)
+        self.desk.route("ndi", self.ndi.sound if self.ndi and m["ndi"]["on"] else None)
+        loop = asyncio.get_running_loop()
+        self.desk.route("web", (lambda b: loop.call_soon_threadsafe(self.on_web_sound, b)) if m["web"]["on"] and self.web else None)
+
+    def on_web_sound(self, block):
+        if not self.hearers:
+            return
+        self.heard.append(block)
+        if len(self.heard) < 3:  # 60 ms packets
+            return
+        a, self.heard = np.concatenate(self.heard), []
+        full = (a * 32767).astype("<i2").tobytes()
+        light = (a.reshape(-1, 2, 2).mean(axis=(1, 2)) * 32767).astype("<i2").tobytes()  # 24 kHz mono, for phones
+        for q, light_one in list(self.hearers.items()):
+            if q.qsize() < 25:  # a bad connection loses sound instead of filling memory
+                q.put_nowait(light if light_one else full)
+
+    async def h_sound_ws(self, r):
+        ws = web.WebSocketResponse(heartbeat=5)
+        await ws.prepare(r)
+        q = asyncio.Queue()
+        self.hearers[q] = "leve" in r.query
+
+        async def pump():
+            while True:
+                await ws.send_bytes(await q.get())
+        task = asyncio.create_task(pump())
+        self.push_state()
+        try:
+            async for _ in ws:
+                pass
+        finally:
+            task.cancel()
+            self.hearers.pop(q, None)
+            self.push_state()
+        return ws
+
+    async def h_sound_js(self, r):
+        return web.FileResponse(HERE / "ui/som.js", headers={"Cache-Control": "no-store"})
+
+    async def h_sound(self, r):
+        return web.FileResponse(HERE / "ui/som.html", headers={"Cache-Control": "no-store"})
+
+    def on_audio(self, x):
+        if len(x) and float(np.abs(x).max()) > 0.003:
+            self.quiet_since = time.monotonic()
         if self.state == "ao vivo":
             self.to_engine(b"A", x.astype(np.float32).tobytes())
 
@@ -270,9 +341,8 @@ class App:
         if self.mouth_proc and (restart or not v["on"]):
             self.mouth_proc.kill()
             self.mouth_proc = None
-        if self.mouth and (restart or not v["on"]):
-            self.mouth.close()
-            self.mouth = None
+        if restart or not v["on"]:
+            self.desk.voice.clear()
         self.speaking = 0
         if not v["on"]:
             self.mouth_state, self.mouth_msg = "off", ""
@@ -281,27 +351,15 @@ class App:
             v["on"] = False
             self.mouth_state, self.mouth_msg = "off", ""
             raise ValueError(tr("Descarrega primeiro a voz em Definições, Voz."))
-        loop = asyncio.get_running_loop()
-        if not self.mouth:
-            token = self.mouth_token = object()
-
-            def status(ok, msg):
-                def do():
-                    if self.mouth_token is token:
-                        self.mouth_msg = "" if ok else msg
-                        if not ok:
-                            self.mouth = None
-                        self.push_state()
-                loop.call_soon_threadsafe(do)
-            self.mouth = audio.Speaker(v["device"], v["volume"], status, rate=24000, live=False)
         if not self.mouth_proc:
             self.mouth_state = "loading"
-            loop.create_task(self.voice_loop(v["name"]))
+            asyncio.create_task(self.voice_loop(v["name"]))
 
     async def voice_loop(self, name):
         with open(store.DATA / "voz.log", "ab") as log:
             p = self.mouth_proc = await asyncio.create_subprocess_exec(
                 sys.executable, str(HERE / "voice.py"), name, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, creationflags=audio.NO_WINDOW)
+        up = audio.Resample(24000, 48000, 1, 2)
         try:
             while True:
                 kind, n = struct.unpack("<cI", await p.stdout.readexactly(5))
@@ -309,14 +367,15 @@ class App:
                 if self.mouth_proc is not p:
                     return
                 if kind == b"A":
-                    if self.mouth:
-                        self.mouth.push(np.frombuffer(body, np.float32))
+                    self.desk.voice_done = False
+                    self.desk.voice.push(up(np.frombuffer(body, np.float32)))
                     continue
                 m = json.loads(body)
                 if m["k"] == "ready":
                     self.mouth_state = "ready"
                 elif m["k"] == "done":
                     self.speaking = max(0, self.speaking - 1)
+                    self.desk.voice_done = not self.speaking
                 self.push_state()
         except asyncio.IncompleteReadError:
             if self.mouth_proc is p:
@@ -324,13 +383,13 @@ class App:
                 self.push_state()
 
     def speak(self, pid, text, lang):
-        if self.mouth_state != "ready" or not self.mouth or not text:
+        if self.mouth_state != "ready" or not text:
             return
         if lang not in langs.SPOKEN:
             self.mouth_msg = tr("Ainda não há voz para esta língua.")
             return self.push_state()
         # Speech takes longer than captions. Hurry a little when behind, and skip rather than drift away.
-        behind = self.mouth.left() + 4 * self.speaking
+        behind = self.desk.voice.size / mixer.RATE + 4 * self.speaking
         if behind > 25:
             self.mouth_msg = tr("A voz ficou para trás e saltou uma frase.")
             return self.push_state()
@@ -457,8 +516,7 @@ class App:
         while True:
             await asyncio.sleep(0.08)
             if self.ui:
-                self.tell(dict(t="meter", lv=[[round(v, 4) for v in c] for c in self.lv[:self.channels]], lag=self.lag))
-            self.lv = [[0.0, 0.0], [0.0, 0.0]]
+                self.tell(dict(t="meter", lv={k: [round(float(x), 4) for x in v] for k, v in self.desk.levels().items()}, lag=self.lag))
             silent = bool(self.src_ok and time.monotonic() - self.quiet_since > 8)
             if silent != was:
                 was = self.silent = silent
@@ -554,7 +612,8 @@ class App:
         if w["on"]:
             a = web.Application()
             a.add_routes([web.get("/", lambda r: web.HTTPFound("/legendas/original")),
-                          web.get("/legendas/{content}", self.h_out), web.get("/ws/out/{channel}", self.h_out_ws)])
+                          web.get("/legendas/{content}", self.h_out), web.get("/ws/out/{channel}", self.h_out_ws),
+                          web.get("/som", self.h_sound), web.get("/som.js", self.h_sound_js), web.get("/ws/som", self.h_sound_ws)])
             runner = web.AppRunner(a, access_log=None, shutdown_timeout=1)
             await runner.setup()
             try:
@@ -608,7 +667,7 @@ class App:
                     source=dict(ok=self.src_ok, msg=self.src_msg, silent=self.silent, testing=self.test_stream),
                     listen=dict(on=bool(self.ear), msg=self.ear_msg), version=VERSION, update=self.update, pack=self.pack,
                     voice=dict(state=self.mouth_state, msg=self.mouth_msg, ready=langs.voice_ready() or FAKE, speaks=list(langs.SPOKEN)),
-                    langs=dict(installed=langs.installed() if not FAKE else list(langs.TAG), all=list(langs.TAG)), ndi=dict(msg=self.ndi_msg), web=dict(msg=self.web_msg, viewers=self.viewers, ok=bool(self.web)))
+                    langs=dict(installed=langs.installed() if not FAKE else list(langs.TAG), all=list(langs.TAG)), ndi=dict(msg=self.ndi_msg), web=dict(msg=self.web_msg, viewers=self.viewers, hearers=len(self.hearers), ok=bool(self.web)), cards=self.card_msg)
 
     def tell(self, msg):
         data = json.dumps(msg, ensure_ascii=False)
@@ -649,22 +708,35 @@ class App:
             self.source()
         elif c == "gain":
             M["audio"]["gain"] = max(-30, min(30, round(float(m["db"]), 1)))
+        elif c == "mix":
+            x = M["mix"]
+            if "duck" in m:
+                x["duck"] = bool(m["duck"])
+            if "duckDb" in m:
+                x["duckDb"] = max(-40, min(-3, float(m["duckDb"])))
+            if m.get("ch") in x and isinstance(x[m["ch"]], dict):
+                o = x[m["ch"]]
+                if "db" in m:
+                    o["db"] = max(mixer.OFF, min(10, round(float(m["db"]), 1)))
+                for k in ("mute", "on"):
+                    if k in m and k in o:
+                        o[k] = bool(m[k])
+                if m.get("src") in mixer.SOURCES and "src" in o:
+                    o["src"] = m["src"]
+                if "device" in m and "device" in o:
+                    o["device"] = str(m["device"])
+            self.apply_mix()
         elif c == "ui":
             M["ui"] = i18n.current[0] = "en" if m["lang"] == "en" else "pt"
         elif c == "voice":
             v = M["voice"]
-            if "volume" in m:
-                v["volume"] = max(0, min(100, int(m["volume"])))
-                if self.mouth:
-                    self.mouth.volume = v["volume"]
-            again = "device" in m or "name" in m
-            if "device" in m:
-                v["device"] = str(m["device"])
+            again = "name" in m
             if m.get("name") in ("pt-homem", "en-mulher"):
                 v["name"] = m["name"]
             if "on" in m or again:
                 v["on"] = bool(m.get("on", v["on"]))
                 self.apply_voice(again)
+                self.apply_mix()
         elif c == "pack":
             if live:
                 raise Locked(tr("As transferências só se fazem fora do direto."))
@@ -690,8 +762,8 @@ class App:
             s, on = M["listen"], bool(m.get("on", self.ear))
             if "volume" in m:
                 s["volume"] = max(0, min(100, int(m["volume"])))
-                if self.ear:
-                    self.ear.volume = s["volume"]
+            if m.get("src") in mixer.SOURCES:
+                s["src"] = m["src"]
             if "device" in m:
                 s["device"] = str(m["device"])
             if "device" in m and on or on != bool(self.ear):
@@ -707,6 +779,7 @@ class App:
             if m.get("content") in CONTENTS:
                 n["content"] = m["content"]
             self.apply_ndi()
+            self.apply_mix()
         elif c == "web":
             w = M["web"]
             port = int(m.get("port", w["port"]))
@@ -716,6 +789,7 @@ class App:
             if m.get("ip") in ["0.0.0.0"] + addresses():
                 w["ip"] = m["ip"]
             await self.apply_web()
+            self.apply_mix()
         elif c == "hdmi":
             h = M["hdmi"]
             if m.get("content") in CONTENTS:
@@ -929,7 +1003,9 @@ async def main():
     try:
         app.apply_ndi()
         await app.apply_web()
+        app.apply_mix()
         app.apply_voice()
+        app.apply_mix()
     except Exception as e:
         print("outputs:", repr(e), flush=True)
     await asyncio.gather(app.engine_loop(), app.meter_loop(), app.translation_loop(), app.draw_loop(), app.update_loop())
