@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="pt-PT">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>CAPSHOW</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/ui/style.css">
+<body>
+<header id="bar">
+  <svg class="mark" viewBox="0 0 34 26" aria-hidden="true"><rect y="4" width="34" height="7" rx="1.5" fill="currentColor"/><rect x="6" y="15" width="22" height="7" rx="1.5" class="two"/></svg>
+  <select id="event" aria-label="Evento"></select>
+  <nav id="tabs">
+    <button data-tab="direto">Direto</button><button data-tab="aspeto">Aspeto</button><button data-tab="termos">Termos</button>
+    <button data-tab="transcricoes">Transcrições</button><button data-tab="definicoes">Definições</button>
+  </nav>
+  <p id="engine" role="status"></p>
+  <button id="go">Entrar ao vivo</button>
+</header>
+<div id="notice" role="alert" hidden><span></span><button>Fechar</button></div>
+
+<main>
+<section id="direto">
+  <div class="left">
+    <div class="monitor" id="air"><iframe title="O que está no ar" tabindex="-1"></iframe><p class="over" id="airnote"></p></div>
+    <div class="under">
+      <div class="group"><span>A ver</span><div class="seg" id="view"><button data-v="original">Original</button><button data-v="traducao">Tradução</button><button data-v="ambos">Ambos</button></div></div>
+      <div class="group"><span>Fundo</span><div class="seg" id="back"><button data-v="escuro">Escuro</button><button data-v="claro">Claro</button><button data-v="cor">Chroma</button></div></div>
+      <div class="group push"><button id="clear" title="Tecla L">Limpar</button><button id="hide" title="Tecla E">Esconder legendas</button></div>
+    </div>
+    <div class="sound"><div class="meter" aria-hidden="true"><i></i><b></b></div><p id="soundnote"></p></div>
+    <div class="outs">
+      <article id="o-ndi"><label class="switch"><input type="checkbox"><span>NDI</span></label><select aria-label="Conteúdo do NDI"></select><p></p></article>
+      <article id="o-web"><label class="switch"><input type="checkbox"><span>Página web</span></label><select aria-label="Endereço a copiar"></select><p></p></article>
+      <article id="o-hdmi"><label class="switch"><input type="checkbox"><span>HDMI</span></label><select aria-label="Conteúdo do HDMI"></select><p></p></article>
+    </div>
+  </div>
+  <div class="right">
+    <div class="langs"><button id="swap" title="Trocar a língua falada"><strong id="from"></strong><svg viewBox="0 0 24 12" aria-hidden="true"><path d="M0 6h21M16 1l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2"/></svg><em id="to"></em></button>
+      <label class="switch"><input type="checkbox" id="translate"><span>Traduzir</span></label></div>
+    <ol id="script"></ol>
+    <div class="export" id="exportnow"><span>Guardar</span></div>
+  </div>
+</section>
+
+<section id="aspeto">
+  <div class="left"><div class="monitor" id="sample"><iframe title="Exemplo do aspeto" tabindex="-1"></iframe></div>
+    <p class="hint">Frase de exemplo, só para veres o aspeto. Não vai para o ar. As alterações ao estilo aplicam-se logo às legendas, mesmo ao vivo.</p></div>
+  <form class="right" id="style"></form>
+</section>
+
+<section id="termos">
+  <div class="page"><h1>Nomes e termos</h1>
+  <p class="hint">Quando o motor escrever mal um nome, junta-o aqui. A correção é feita antes de a legenda ir para o ar e fica guardada neste evento.</p>
+  <table><thead><tr><th>Quando ouvir</th><th>Escrever</th><th></th></tr></thead><tbody id="terms"></tbody></table>
+  <button id="addterm">Juntar termo</button></div>
+</section>
+
+<section id="transcricoes">
+  <div class="page wide"><div><h1>Transcrições</h1><ul id="sessions"></ul></div><div id="reader"></div></div>
+</section>
+
+<section id="definicoes"><div class="page" id="settings"></div></section>
+</main>
+<script src="/ui/app.js"></script>
+</body></html>

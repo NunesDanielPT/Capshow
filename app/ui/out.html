@@ -1,0 +1,33 @@
+<!doctype html><html lang="pt-PT"><meta charset="utf-8"><title>CAPSHOW legendas</title>
+<meta name="viewport" content="width=device-width">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}
+#f{position:absolute;inset:0;margin:auto;aspect-ratio:16/9;max-width:100%;max-height:100%;width:100vw;width:min(100vw,177.78vh);overflow:hidden}
+img{position:absolute;left:0;width:100%}img[hidden]{display:none}</style>
+<div id="f"><img id="i" alt="" hidden></div>
+<script>
+// ?fundo=00B140 paints a key colour. Without it the page is transparent.
+const q = new URLSearchParams(location.search), bg = q.get('fundo');
+if (/^[0-9a-f]{6}$/i.test(bg || '')) { document.documentElement.style.background = '#' + bg; document.documentElement.style.cursor = 'none'; }
+const channel = (q.has('amostra') ? 'amostra-' : '') + location.pathname.split('/').pop();
+const img = document.getElementById('i');
+let url, turn = 0;
+function show(buf) {
+  const my = ++turn;
+  if (!buf || buf.byteLength < 5) { img.hidden = true; return; }
+  const top = new DataView(buf).getInt32(0, true);
+  const next = URL.createObjectURL(new Blob([buf.slice(4)], {type: 'image/png'})), pre = new Image();
+  // Swap only when decoded, so there is never an empty flash between two captions.
+  pre.onload = () => {
+    if (my !== turn) { URL.revokeObjectURL(next); return; }
+    img.src = next; img.style.top = top / 10.8 + '%'; img.hidden = false;
+    if (url) URL.revokeObjectURL(url); url = next;
+  };
+  pre.src = next;
+}
+(function open() {
+  const ws = new WebSocket(`ws://${location.host}/ws/out/${channel}`);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = e => show(e.data);
+  ws.onclose = () => { show(null); setTimeout(open, 1000); };  // an old caption must not stay on air
+})();
+</script></html>

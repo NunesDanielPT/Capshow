@@ -1,0 +1,35 @@
+<!doctype html><html lang="pt-PT"><meta charset="utf-8"><title>CAPSHOW</title><link rel="stylesheet" href="style.css">
+<style>body{display:grid;place-items:center;overflow:auto}main{flex:none;width:min(640px,90vw);padding:30px 0}h1{font-size:34px}
+.mark{width:72px;margin-bottom:22px}ol{margin:26px 0;display:grid;gap:10px}li{display:grid;grid-template-columns:26px 1fr auto;color:var(--soft)}
+li::before{content:"";width:12px;height:12px;border-radius:6px;border:2px solid var(--line);align-self:center}
+li.now{color:var(--ink);font-weight:600}li.now::before{background:var(--yellow);border-color:var(--yellow)}li.done::before{background:var(--ink);border-color:var(--ink)}
+#b{background:var(--ink);color:#222;font-weight:800;font-size:17px;padding:12px 24px}#b:hover:not(:disabled){background:#fff}
+#line{color:var(--soft);margin-top:16px;min-height:42px;font-size:14px;overflow-wrap:anywhere}#m{margin:0 0 18px}</style>
+<main><svg class="mark" viewBox="0 0 34 26" aria-hidden="true"><rect y="4" width="34" height="7" rx="1.5" fill="currentColor"/><rect x="6" y="15" width="22" height="7" rx="1.5" class="two"/></svg>
+<h1>Preparar o CAPSHOW</h1><p class="hint">Só é preciso uma vez. Descarrega os motores de transcrição e tradução para esta pasta. Depois disso a app funciona sem internet, e ao desinstalar tudo isto é apagado.</p>
+<ol><li>Ferramentas<span></span></li><li>Motor para a placa gráfica<span></span></li><li>Componentes da app<span></span></li><li>Modelos de transcrição e tradução<span></span></li><li>Verificar a placa gráfica<span></span></li></ol>
+<p id="m" class="locked" hidden></p><button id="b" disabled>Preparar agora</button><p id="line"></p></main>
+<script>
+const host = window.chrome?.webview, li = [...document.querySelectorAll('li')], b = document.getElementById('b'), m = document.getElementById('m'), line = document.getElementById('line');
+const NEED = 20;
+let own = '';
+const say = t => { m.textContent = t; m.hidden = !t; };
+b.onclick = () => { own = ''; say(''); b.disabled = true; b.textContent = 'A preparar…'; host.postMessage('setup'); };
+host?.addEventListener('message', ({data: d}) => {
+  if ('free' in d) {
+    if (!d.gpu) say('Não encontrei uma placa NVIDIA com o driver instalado. O CAPSHOW precisa dela para acompanhar a fala.');
+    else if (d.free < NEED) say(`Este disco só tem ${d.free} GB livres. Liberta espaço até teres ${NEED} GB e abre o CAPSHOW de novo.`);
+    else { b.disabled = false; line.textContent = `Há ${d.free} GB livres neste disco. A preparação usa até ${NEED} GB enquanto descarrega. Com uma ligação rápida demora entre 10 e 20 minutos.`; }
+  } else if (d.failed) {
+    b.disabled = false; b.textContent = 'Tentar de novo';
+    say(own || 'A preparação parou. Verifica a internet e tenta de novo: continua de onde ficou. Os detalhes estão em dados\\preparar.log.');
+  } else if (d.line) {
+    const s = /^@@(\d)/.exec(d.line), k = /^@@modelo (.+)/.exec(d.line), e = /^@@erro (.+)/.exec(d.line);
+    if (s) li.forEach((x, i) => { x.className = i < s[1] - 1 ? 'done' : i === s[1] - 1 ? 'now' : ''; x.lastChild.textContent = ''; });
+    else if (k) li[3].lastChild.textContent = k[1].replace('/', ' de ');
+    else if (e) own = e[1];
+    else line.textContent = d.line.slice(0, 200);
+  }
+});
+host?.postMessage('check');
+</script></html>

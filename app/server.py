@@ -1,0 +1,645 @@
+"""CAPSHOW server: state, audio, captions and outputs. The window is just a client."""
+import asyncio
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from aiohttp import WSMsgType, web
+
+import audio
+import render
+import store
+
+HERE = Path(__file__).resolve().parent
+FAKE = bool(os.environ.get("CAPSHOW_FAKE"))
+CONTENTS = ("original", "traducao", "ambos")
+SAMPLE = {"pt": ("É assim que as legendas vão aparecer no ecrã durante o evento.", "This is how the captions will look on screen during the event."),
+          "en": ("This is how the captions will look on screen during the event.", "É assim que as legendas vão aparecer no ecrã durante o evento.")}
+
+
+class Locked(Exception):
+    pass
+
+
+def addresses():
+    """IPv4 of every network card: the user picks where the web page is served."""
+    found = {"127.0.0.1"}
+    try:
+        found |= {a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
+    except OSError:
+        pass
+    return sorted(found)
+
+
+class App:
+    def __init__(self, port):
+        self.port, self.set = port, store.Settings()
+        self.state, self.engine = "parado", dict(state="off", text="", gpu="", vram=None)
+        self.hidden, self.lag, self.warn = False, None, ""
+        self.src, self.src_key, self.src_ok, self.src_msg = None, None, False, ""
+        self.ndi, self.ndi_msg, self.web, self.web_msg = None, "", None, ""
+        self.peak, self.rms, self.quiet_since = 0.0, 0.0, time.monotonic()
+        self.orig, self.trans, self.changed = render.Track(), render.Track(), 0.0
+        self.ui, self.outs = set(), {}
+        self.drawn, self.sent = {}, {}
+        self.dirty = asyncio.Event()
+        self.script, self.rows, self.next_id, self.live_since = None, [], 1, None
+        self.proc, self.test_stream, self.pending = None, False, []
+
+    # ---------- engine ----------
+    async def engine_loop(self):
+        args = [sys.executable, str(HERE / "worker.py")] + (["--fake"] if FAKE else [])
+        fails = 0
+        while True:
+            began = time.monotonic()
+            self.engine = dict(state="loading", text="", gpu="", vram=None)
+            self.push_state()
+            with open(store.DATA / "motor.log", "ab") as log:
+                self.proc = await asyncio.create_subprocess_exec(
+                    *args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, limit=1 << 20,
+                    creationflags=audio.NO_WINDOW)
+            self.config_engine()
+            async for line in self.proc.stdout:
+                try:
+                    self.on_engine(json.loads(line))
+                except Exception as e:
+                    print("engine message:", repr(e), flush=True)
+            self.proc, text = None, self.engine["text"]
+            fails = fails + 1 if time.monotonic() - began < 60 else 1
+            self.engine = dict(state="error" if fails >= 3 else "loading", gpu="", vram=None,
+                               text=text or "O motor parou. A reiniciar.")
+            if self.state == "a terminar":
+                self.finish()
+            self.push_state()
+            await asyncio.sleep(2 if fails < 3 else 20)
+
+    def to_engine(self, kind, body):
+        if self.proc and self.proc.stdin and not self.proc.stdin.is_closing():
+            # If the engine hangs, drop audio instead of filling memory.
+            if kind == b"A" and self.proc.stdin.transport.get_write_buffer_size() > 16000 * 4 * 60:
+                return
+            self.proc.stdin.write(kind + struct.pack("<I", len(body)) + body)
+
+    def control(self, **m):
+        self.to_engine(b"C", json.dumps(m).encode())
+
+    def config_engine(self):
+        e = self.set.event
+        self.control(k="config", lang=e["lang"], mode=e["mode"], translate=e["translate"], terms=e["terms"])
+
+    def on_engine(self, m):
+        k = m["k"]
+        if k == "state":
+            self.engine = dict(state=m["state"], text=m.get("text", ""), gpu=m.get("gpu", ""), vram=m.get("vram"))
+            if m["state"] == "ready" and self.state == "ao vivo":
+                # Restarted in the middle of a show: carry on by itself.
+                self.offset = time.monotonic() - self.live_t0
+                self.control(k="start", id=self.next_id)
+            self.push_state()
+        elif k == "lag":
+            self.lag = m["s"]
+        elif k == "warn":
+            self.warn = m["text"]
+            self.push_state()
+        elif k == "live" and self.script:
+            self.orig.set_tail(m["text"])
+            self.touch()
+            self.tell(dict(t="live", id=m["id"], hora=self.script.clock(m["t0"] + self.offset), text=m["text"]))
+        elif k == "phrase" and self.script:
+            row = dict(id=m["id"], t0=round(m["t0"] + self.offset, 2), t1=round(m["t1"] + self.offset, 2),
+                       hora=self.script.clock(m["t0"] + self.offset), lang=m["lang"], text=m["text"])
+            self.next_id = m["id"] + 1
+            self.script.write(row)
+            self.rows.append(row)
+            self.orig.commit(m["text"])
+            self.touch()
+            self.tell(dict(t="phrase", row=row))
+        elif k == "translation" and self.script:
+            row = next((r for r in reversed(self.rows) if r["id"] == m["id"]), None)
+            if row:
+                row["tr"] = m["text"]
+                self.script.write(dict(id=m["id"], tr=m["text"]))
+                self.pending += m["text"].split()
+                self.tell(dict(t="phrase", row=row))
+        elif k == "stopped" and self.state == "a terminar":
+            asyncio.get_running_loop().call_later(4 if self.set.event["translate"] else 0.2, self.finish)
+
+    # ---------- live ----------
+    def go_live(self):
+        if self.state != "parado":
+            return
+        if self.engine["state"] != "ready":
+            raise ValueError("O motor ainda não está pronto.")
+        a = self.set.machine["audio"]
+        if not (a["url"] if a["kind"] == "stream" else a["device"]):
+            raise ValueError("Escolhe primeiro a entrada de áudio nas Definições.")
+        self.script = store.Transcript(self.set.event["name"], self.set.event["lang"])
+        self.rows, self.next_id, self.offset, self.warn = [], 1, 0.0, ""
+        self.live_t0, self.live_since, self.state = time.monotonic(), time.time(), "ao vivo"
+        self.quiet_since = time.monotonic()
+        self.clear()
+        self.source()
+        self.config_engine()
+        self.control(k="start", id=1)
+        self.tell(dict(t="rows", rows=[]))
+        self.push_state()
+
+    def end_live(self):
+        if self.state != "ao vivo":
+            return
+        self.state = "a terminar"
+        self.control(k="stop")
+        self.push_state()
+        asyncio.get_running_loop().call_later(20, self.finish)
+
+    def finish(self):
+        if self.state != "a terminar":
+            return
+        self.script.close()
+        self.script, self.state, self.live_since, self.lag = None, "parado", None, None
+        self.clear()
+        self.source()
+        self.push_state()
+
+    def clear(self):
+        self.pending = []
+        self.orig.clear()
+        self.trans.clear()
+        self.dirty.set()
+
+    def touch(self):
+        self.changed = time.monotonic()
+        self.dirty.set()
+
+    # ---------- audio ----------
+    def source(self):
+        a = self.set.machine["audio"]
+        key = None
+        if a["kind"] == "stream":
+            if a["url"] and (self.test_stream or self.state != "parado"):
+                key = ("stream", a["url"])
+        elif a["device"]:
+            key = ("device", a["device"], tuple(a["channels"]))
+        if key == self.src_key:
+            return
+        if self.src:
+            self.src.close()
+        self.src, self.src_key, self.src_ok, self.src_msg = None, key, False, ""
+        self.peak = self.rms = 0.0
+        if key:
+            loop, token = asyncio.get_running_loop(), object()
+            self.token = token
+
+            def sink(x):
+                loop.call_soon_threadsafe(lambda: self.on_audio(x) if self.token is token else None)
+
+            def status(ok, msg):
+                loop.call_soon_threadsafe(lambda: self.on_source(ok, msg) if self.token is token else None)
+            self.src = (audio.Stream(key[1], sink, status) if key[0] == "stream"
+                        else audio.Device(key[1], list(key[2]), sink, status))
+
+    def on_source(self, ok, msg):
+        self.src_ok, self.src_msg = ok, msg
+        self.push_state()
+
+    def on_audio(self, x):
+        self.peak = max(self.peak, float(np.abs(x).max()) if len(x) else 0)
+        self.rms = max(self.rms, float(np.sqrt(np.mean(x ** 2))) if len(x) else 0)
+        if self.peak > 0.003:
+            self.quiet_since = time.monotonic()
+        if self.state == "ao vivo":
+            self.to_engine(b"A", x.astype(np.float32).tobytes())
+
+    async def translation_loop(self):
+        """A translation arrives whole. Roll it in at reading pace, or its first lines would be lost."""
+        while True:
+            await asyncio.sleep(0.15)
+            if self.pending:
+                n = 1 + len(self.pending) // 15
+                self.trans.commit(" ".join(self.pending[:n]))
+                del self.pending[:n]
+                self.touch()
+
+    async def meter_loop(self):
+        was = None
+        while True:
+            await asyncio.sleep(0.08)
+            if self.ui:
+                self.tell(dict(t="meter", peak=round(self.peak, 4), rms=round(self.rms, 4), lag=self.lag))
+            self.peak = self.rms = 0.0
+            silent = bool(self.src_ok and time.monotonic() - self.quiet_since > 8)
+            if silent != was:
+                was = self.silent = silent
+                self.push_state()
+            limit = self.set.event["clearAfter"]
+            if limit and (self.orig.done or self.orig.tail or self.trans.done) and time.monotonic() - self.changed > limit:
+                self.clear()
+
+    silent = False
+
+    # ---------- captions ----------
+    def blocks(self, content, orig, trans, style):
+        out = []
+        if content in ("original", "ambos"):
+            out.append((orig.lines(style), style["color"]))
+        if content in ("traducao", "ambos"):
+            out.append((trans.lines(style), style["color2"]))
+        return out
+
+    def sample(self, content):
+        style, pair = self.set.event["style"], SAMPLE[self.set.event["lang"]]
+        tracks = (render.Track(), render.Track())
+        for t, text in zip(tracks, pair):
+            t.commit(text)
+        return render.draw(self.blocks(content, *tracks, style), style)
+
+    async def draw_loop(self):
+        last = {}
+        while True:
+            await self.dirty.wait()
+            self.dirty.clear()
+            style = self.set.event["style"]
+            for c in CONTENTS:
+                blocks = [] if self.hidden else self.blocks(c, self.orig, self.trans, style)
+                key = json.dumps([blocks, style])
+                if last.get(c) == key:
+                    continue
+                last[c] = key
+                try:
+                    d = self.drawn[c] = await asyncio.to_thread(render.draw, blocks, dict(style))
+                    self.sent[c] = await asyncio.to_thread(self.packet, d)
+                except Exception as e:
+                    print("draw:", repr(e), flush=True)
+                    continue
+                self.to_outs(c, self.sent[c])
+                if self.ndi and self.set.machine["ndi"]["content"] == c:
+                    await asyncio.to_thread(self.ndi.show, await asyncio.to_thread(render.frame, d))
+            if any(k.startswith("amostra-") and v for k, v in self.outs.items()):
+                for c in CONTENTS:
+                    if self.outs.get("amostra-" + c):
+                        self.to_outs("amostra-" + c, self.packet(await asyncio.to_thread(self.sample, c)))
+            await asyncio.sleep(0.03)
+
+    @staticmethod
+    def packet(drawn):
+        """4 bytes with the top position, then the PNG. Empty = nothing on screen."""
+        return struct.pack("<i", drawn[1]) + render.png(drawn[0]) if drawn else b""
+
+    def to_outs(self, channel, data):
+        for q in list(self.outs.get(channel, ())):
+            # A slow viewer only needs the newest picture.
+            while not q.empty():
+                q.get_nowait()
+            q.put_nowait(data)
+
+    # ---------- outputs ----------
+    def apply_ndi(self):
+        n = self.set.machine["ndi"]
+        if self.ndi and (not n["on"] or self.ndi.source != n["name"]):
+            self.ndi.stop.set()
+            self.ndi = None
+        if n["on"] and not self.ndi:
+            loop = asyncio.get_running_loop()
+
+            def status(ok, msg):
+                def do():
+                    self.ndi_msg = msg
+                    self.push_state()
+                loop.call_soon_threadsafe(do)
+            from ndi import Ndi
+            self.ndi, self.ndi_msg = Ndi(n["name"], status), ""
+            self.ndi.start()
+        if self.ndi:
+            self.ndi.show(render.frame(self.drawn.get(n["content"])))
+
+    async def apply_web(self):
+        w = self.set.machine["web"]
+        if self.web:
+            await self.web.cleanup()
+            self.web = None
+        self.web_msg = ""
+        if w["on"]:
+            a = web.Application()
+            a.add_routes([web.get("/", lambda r: web.HTTPFound("/legendas/original")),
+                          web.get("/legendas/{content}", self.h_out), web.get("/ws/out/{channel}", self.h_out_ws)])
+            runner = web.AppRunner(a, access_log=None, shutdown_timeout=1)
+            await runner.setup()
+            try:
+                await web.TCPSite(runner, w["ip"], w["port"]).start()
+                self.web = runner
+            except OSError:
+                await runner.cleanup()
+                self.web_msg = f"O endereço {w['ip']}:{w['port']} não está disponível."
+
+    async def h_out(self, r):
+        if r.match_info.get("content", "original") not in CONTENTS:
+            raise web.HTTPNotFound()
+        return web.FileResponse(HERE / "ui/out.html", headers={"Cache-Control": "no-store"})
+
+    async def h_out_ws(self, r):
+        ch = r.match_info["channel"]
+        public = r.app is not self.main
+        if ch not in CONTENTS and (public or ch.removeprefix("amostra-") not in CONTENTS):
+            raise web.HTTPNotFound()
+        ws = web.WebSocketResponse(heartbeat=5)
+        await ws.prepare(r)
+        q = asyncio.Queue()
+        self.outs.setdefault(ch, set()).add(q)
+        q.put_nowait(self.packet(await asyncio.to_thread(self.sample, ch[8:])) if ch.startswith("amostra-") else self.sent.get(ch, b""))
+        if public:
+            self.push_state()
+
+        async def pump():
+            while True:
+                await ws.send_bytes(await q.get())
+        task = asyncio.create_task(pump())
+        ws.public = public
+        self.viewers += public
+        try:
+            async for _ in ws:
+                pass
+        finally:
+            task.cancel()
+            self.outs[ch].discard(q)
+            self.viewers -= public
+            if public:
+                self.push_state()
+        return ws
+
+    viewers = 0
+
+    # ---------- control ----------
+    def snapshot(self):
+        return dict(t="state", state=self.state, since=self.live_since, hidden=self.hidden, engine=self.engine, warn=self.warn,
+                    machine=self.set.machine, event=self.set.event, events=[dict(id=e["id"], name=e["name"]) for e in self.set.events],
+                    source=dict(ok=self.src_ok, msg=self.src_msg, silent=self.silent, testing=self.test_stream),
+                    ndi=dict(msg=self.ndi_msg), web=dict(msg=self.web_msg, viewers=self.viewers, ok=bool(self.web)))
+
+    def tell(self, msg):
+        data = json.dumps(msg, ensure_ascii=False)
+        for q in list(self.ui):
+            if q.qsize() < 500:
+                q.put_nowait(data)
+
+    def push_state(self):
+        self.tell(self.snapshot())
+
+    async def command(self, m):
+        c, live, M = m["c"], self.state != "parado", self.set.machine
+        if c == "live":
+            self.go_live()
+        elif c == "stop":
+            self.end_live()
+        elif c == "hide":
+            self.hidden = bool(m["on"])
+            self.dirty.set()
+        elif c == "clear":
+            self.clear()
+        elif c == "dismiss":
+            self.warn = ""
+        elif c == "audio":
+            if live:
+                raise Locked("O áudio está bloqueado enquanto estás ao vivo.")
+            a = dict(M["audio"])
+            if m.get("kind") in ("device", "stream"):
+                a["kind"] = m["kind"]
+            if "device" in m:
+                a.update(device=str(m["device"]), channels=[0])
+            if "channels" in m:
+                a["channels"] = sorted({int(x) for x in m["channels"]}) or [0]
+            if "url" in m:
+                a["url"] = str(m["url"]).strip()
+            M["audio"] = a
+            self.test_stream = bool(m.get("test", False)) if a["kind"] == "stream" else False
+            self.source()
+        elif c == "ndi":
+            n = M["ndi"]
+            n["on"] = bool(m.get("on", n["on"]))
+            n["name"] = str(m.get("name", n["name"])).strip()[:60] or "CAPSHOW"
+            if m.get("content") in CONTENTS:
+                n["content"] = m["content"]
+            self.apply_ndi()
+        elif c == "web":
+            w = M["web"]
+            port = int(m.get("port", w["port"]))
+            if not 1024 <= port <= 65535 or port == self.port:
+                raise ValueError("Escolhe uma porta entre 1024 e 65535, diferente da porta da app.")
+            w.update(on=bool(m.get("on", w["on"])), port=port)
+            if m.get("ip") in ["0.0.0.0"] + addresses():
+                w["ip"] = m["ip"]
+            await self.apply_web()
+        elif c == "hdmi":
+            h = M["hdmi"]
+            if m.get("content") in CONTENTS:
+                h["content"] = m["content"]
+            if re.fullmatch(r"#[0-9a-fA-F]{6}", m.get("key", "")):
+                h["key"] = m["key"]
+            h["monitor"] = str(m.get("monitor", h["monitor"]))
+        elif c == "event":
+            e = self.set.event
+            if "mode" in m and m["mode"] != e["mode"]:
+                if live:
+                    raise Locked("O atraso só se muda fora do direto.")
+                if m["mode"] in ("rapido", "fiavel"):
+                    e["mode"] = m["mode"]
+            if m.get("lang") in ("pt", "en") and m["lang"] != e["lang"]:
+                e["lang"] = m["lang"]
+                self.clear()
+            if "translate" in m:
+                e["translate"] = bool(m["translate"])
+            if "name" in m:
+                e["name"] = str(m["name"]).strip()[:80] or e["name"]
+            if "clearAfter" in m:
+                e["clearAfter"] = max(0, min(60, int(m["clearAfter"])))
+            if "terms" in m:
+                e["terms"] = [[str(a).strip()[:100], str(b).strip()[:100]] for a, b in m["terms"] if str(a).strip() and str(b).strip()][:500]
+            self.config_engine()
+        elif c == "style":
+            self.style(m["style"])
+        elif c in ("new", "open", "delete"):
+            if live:
+                raise Locked("Não podes mudar de evento enquanto estás ao vivo.")
+            if c == "new":
+                e = store.new_event(str(m["name"]).strip()[:80] or "Evento")
+                if m.get("copy"):
+                    e.update({k: json.loads(json.dumps(self.set.event[k])) for k in ("lang", "translate", "mode", "clearAfter", "terms", "style")})
+                self.set.events.append(e)
+                M["event"] = e["id"]
+            elif c == "open" and any(e["id"] == m["id"] for e in self.set.events):
+                M["event"] = m["id"]
+            elif c == "delete" and len(self.set.events) > 1:
+                self.set.events = [e for e in self.set.events if e["id"] != M["event"]]
+                M["event"] = self.set.events[0]["id"]
+            self.clear()
+            self.config_engine()
+        else:
+            raise ValueError("Comando desconhecido")
+        self.dirty.set()
+        self.set.save()
+        self.push_state()
+
+    def style(self, new):
+        s = self.set.event["style"]
+        ranges = dict(size=(20, 200), outline=(0, 20), shadowX=(-40, 40), shadowY=(-40, 40), shadowBlur=(0, 40), shadowOpacity=(0, 100),
+                      boxOpacity=(0, 100), boxPad=(0, 80), margin=(0, 900), lines=(1, 2), width=(30, 100), spacing=(90, 180))
+        for k, v in new.items():
+            if k in ranges:
+                s[k] = max(ranges[k][0], min(ranges[k][1], int(v)))
+            elif k in ("color", "color2", "outlineColor", "shadowColor", "boxColor") and re.fullmatch(r"#[0-9a-fA-F]{6}", str(v)):
+                s[k] = v
+            elif k in ("shadow", "box"):
+                s[k] = bool(v)
+            elif k == "place" and v in ("cima", "baixo") or k == "align" and v in ("esquerda", "centro", "direita"):
+                s[k] = v
+            elif k == "font" and v in render.fonts():
+                s["font"] = v
+                if s["variant"] not in render.fonts()[v]:
+                    s["variant"] = next((x for x in ("Bold", "SemiBold", "Regular") if x in render.fonts()[v]), next(iter(render.fonts()[v])))
+            elif k == "variant" and v in render.fonts().get(s["font"], {}):
+                s["variant"] = v
+
+    async def h_ws(self, r):
+        ws = web.WebSocketResponse(heartbeat=10)
+        await ws.prepare(r)
+        q = asyncio.Queue()
+        q.put_nowait(json.dumps(self.snapshot(), ensure_ascii=False))
+        q.put_nowait(json.dumps(dict(t="rows", rows=self.rows[-300:]), ensure_ascii=False))
+        self.ui.add(q)
+
+        async def pump():
+            while True:
+                await ws.send_str(await q.get())
+        task = asyncio.create_task(pump())
+        try:
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                try:
+                    await self.command(json.loads(msg.data))
+                except (Locked, ValueError) as e:
+                    q.put_nowait(json.dumps(dict(t="error", text=str(e)), ensure_ascii=False))
+                    q.put_nowait(json.dumps(self.snapshot(), ensure_ascii=False))
+                except Exception as e:
+                    print("command:", repr(e), flush=True)
+                    q.put_nowait(json.dumps(dict(t="error", text="Não consegui fazer essa alteração."), ensure_ascii=False))
+        finally:
+            task.cancel()
+            self.ui.discard(q)
+        return ws
+
+    async def h_lists(self, r):
+        # Re-reading the cards closes open streams, so only outside a show.
+        refresh = "refresh" in r.query and self.state == "parado"
+        if refresh and self.src:
+            self.src.close()
+            self.src, self.src_key = None, None
+            await asyncio.sleep(0.7)
+        devs = await asyncio.to_thread(audio.devices, refresh)
+        if refresh:
+            self.source()
+        fonts = await asyncio.to_thread(render.fonts)
+        return web.json_response(dict(devices=devs, ips=addresses(), fonts={k: list(v) for k, v in sorted(fonts.items(), key=lambda x: (x[0] != render.OWN, x[0].lower()))}))
+
+    async def h_disk(self, r):
+        def size():
+            seen, total = set(), 0
+            for name in (".venv", "ferramentas", "modelos"):
+                for base, _, files in os.walk(HERE.parent / name):
+                    for f in files:
+                        try:
+                            st = os.lstat(os.path.join(base, f))
+                        except OSError:
+                            continue
+                        # The installer links files instead of copying them: count each once.
+                        if st.st_nlink < 2 or (st.st_dev, st.st_ino) not in seen:
+                            seen.add((st.st_dev, st.st_ino))
+                            total += st.st_size
+            return total
+        return web.json_response(dict(bytes=await asyncio.to_thread(size)))
+
+    async def h_sessions(self, r):
+        return web.json_response(await asyncio.to_thread(store.sessions))
+
+    async def h_session(self, r):
+        try:
+            head, rows = await asyncio.to_thread(store.load, r.match_info["id"])
+        except KeyError:
+            raise web.HTTPNotFound()
+        return web.json_response(dict(head=head, rows=rows))
+
+    async def h_export(self, r):
+        sid = r.match_info["id"]
+        if sid == "atual":
+            got = [s["id"] for s in store.sessions()] if not self.script else [self.script.id]
+            if not got:
+                raise web.HTTPNotFound()
+            sid = got[0]
+        try:
+            name, body = await asyncio.to_thread(store.export, sid, r.match_info["kind"])
+        except KeyError:
+            raise web.HTTPNotFound()
+        from urllib.parse import quote
+        return web.Response(body=body, content_type="application/octet-stream",
+                            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+    def build(self):
+        ok = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
+
+        @web.middleware
+        async def local_only(r, handler):
+            # Other web pages open on this computer must not control the show.
+            origin = r.headers.get("Origin")
+            if r.host not in ok or (origin and origin.removeprefix("http://") not in ok):
+                raise web.HTTPForbidden()
+            resp = await handler(r)
+            if not resp.prepared:
+                resp.headers.setdefault("Cache-Control", "no-store")
+            return resp
+        a = self.main = web.Application(middlewares=[local_only])
+        a.add_routes([web.get("/", lambda r: web.FileResponse(HERE / "ui/index.html")), web.get("/ws", self.h_ws),
+                      web.get("/legendas/{content}", self.h_out), web.get("/ws/out/{channel}", self.h_out_ws),
+                      web.get("/api/lists", self.h_lists), web.get("/api/sessions", self.h_sessions), web.get("/api/disk", self.h_disk),
+                      web.get("/api/sessions/{id}", self.h_session), web.get("/api/export/{id}/{kind}", self.h_export),
+                      web.static("/ui", HERE / "ui")])
+        return a
+
+
+async def main():
+    port = next(p for p in range(int(os.environ.get("CAPSHOW_PORT", 8710)), 8800) if p != 8711 and free(p))
+    app = App(port)
+    runner = web.AppRunner(app.build(), access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", port).start()
+    (store.DATA / "porta.txt").write_text(str(port))
+    print("CAPSHOW", port, flush=True)
+    app.source()
+    app.dirty.set()
+    try:
+        app.apply_ndi()
+        await app.apply_web()
+    except Exception as e:
+        print("outputs:", repr(e), flush=True)
+    await asyncio.gather(app.engine_loop(), app.meter_loop(), app.translation_loop(), app.draw_loop())
+
+
+def free(port):
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
+if __name__ == "__main__":
+    if sys.stdout is None or os.environ.get("CAPSHOW_LOG"):  # pythonw has no console
+        store.DATA.mkdir(parents=True, exist_ok=True)
+        sys.stdout = sys.stderr = open(store.DATA / "app.log", "a", encoding="utf-8", buffering=1)
+    asyncio.run(main())

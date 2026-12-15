@@ -1,0 +1,388 @@
+"""Speech worker: own process, so a crash never takes the outputs down.
+
+stdin : frames of [type 1 byte][length uint32 LE][payload]
+        'A' = float32 mono 16 kHz audio, 'C' = JSON control
+stdout: one JSON object per line
+"""
+import collections
+import json
+import os
+import queue
+import re
+import struct
+import sys
+import threading
+import time
+
+import numpy as np
+
+SR = 16000
+# Keep the protocol on a private handle: libraries may print to stdout.
+PROTO = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+os.dup2(2, 1)
+_lock = threading.Lock()
+
+
+def send(**msg):
+    with _lock:
+        PROTO.write(json.dumps(msg, ensure_ascii=False) + "\n")
+        PROTO.flush()
+
+
+class Feed:
+    """Audio received so far, addressed by absolute sample number."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.parts, self.base, self.total = collections.deque(), 0, 0
+        self.live, self.epoch = False, 0
+
+    def push(self, a):
+        with self.cond:
+            if self.live:
+                self.parts.append(a)
+                self.total += len(a)
+                self.cond.notify_all()
+
+    def start(self):
+        with self.cond:
+            self.parts.clear()
+            self.base = self.total = 0
+            self.live = True
+            self.epoch += 1
+            self.cond.notify_all()
+
+    def stop(self):
+        with self.cond:
+            self.live = False
+            self.cond.notify_all()
+
+    def wait(self, end, stop):
+        """True when samples up to `end` exist; False if stopped first."""
+        with self.cond:
+            while self.total < end:
+                if not self.live or stop():
+                    return False
+                self.cond.wait(0.1)
+            return True
+
+    def get(self, a, b):
+        """Samples [a, b); anything that does not exist yet is silence."""
+        out = np.zeros(b - a, np.float32)
+        with self.cond:
+            while self.parts and self.base + len(self.parts[0]) <= a - SR:
+                self.base += len(self.parts.popleft())
+            pos = self.base
+            for p in self.parts:
+                lo, hi = max(a, pos), min(b, pos + len(p))
+                if lo < hi:
+                    out[lo - a:hi - a] = p[lo - pos:hi - pos]
+                pos += len(p)
+        return out
+
+
+class Segmenter:
+    """Groups words into phrases: what gets stored, timed and translated."""
+
+    def __init__(self, on_phrase):
+        self.on_phrase, self.next_id, self.terms, self.lang = on_phrase, 1, [], "pt"
+        self.text, self.t0, self.t1, self.last = "", 0.0, 0.0, 0.0
+
+    def set_terms(self, terms):
+        self.terms = [(re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, a.split())) + r"(?!\w)", re.I), b)
+                      for a, b in terms if a.strip()]
+
+    def fixed(self):
+        out = self.text.strip()
+        for rx, good in self.terms:
+            out = rx.sub(lambda _: good, out)
+        return out
+
+    def add(self, piece, t, lag):
+        for part in re.findall(r"\s+|\S+", piece):
+            if part.isspace():
+                done = self.text.strip()
+                n = len(done.split())
+                if (n >= 3 and done[-1:] in ".?!") or (n >= 14 and done[-1:] in ",;:") or n >= 24:
+                    self.close()
+                if self.text:
+                    self.text += " "
+            else:
+                if not self.text.strip():
+                    self.t0 = max(0.0, t - lag)
+                self.text += part
+                self.t1 = self.last = t
+        if self.text.strip():
+            send(k="live", id=self.next_id, t0=round(self.t0, 2), text=self.fixed())
+
+    def quiet(self, t):
+        if self.text.strip() and t - self.last > 1.6:
+            self.close()
+
+    def close(self):
+        text = self.fixed()
+        if text:
+            send(k="phrase", id=self.next_id, t0=round(self.t0, 2), t1=round(max(self.t1, self.t0 + 0.5), 2), text=text, lang=self.lang)
+            self.on_phrase(self.next_id, text)
+            self.next_id += 1
+        self.text = ""
+
+
+class Translator(threading.Thread):
+    def __init__(self, load):
+        super().__init__(daemon=True)
+        self.jobs, self.load, self.models = queue.Queue(), load, {}
+
+    def run(self):
+        while True:
+            pid, text, src, dst = self.jobs.get()
+            try:
+                if (src, dst) not in self.models:
+                    self.models[src, dst] = self.load(src, dst)
+                send(k="translation", id=pid, text=self.models[src, dst](text))
+            except Exception as e:
+                send(k="warn", text=f"A tradução falhou: {type(e).__name__}")
+                print("translation:", repr(e), file=sys.stderr, flush=True)
+
+
+def load_marian(src, dst):
+    import torch
+    from transformers import AutoTokenizer, MarianMTModel
+    from models import TRANSLATE
+    repo, prefix = TRANSLATE[src, dst]
+    cuda = torch.cuda.is_available()
+    tok = AutoTokenizer.from_pretrained(repo)
+    model = MarianMTModel.from_pretrained(repo, dtype=torch.float16 if cuda else torch.float32)
+    model = model.to("cuda" if cuda else "cpu").eval()
+
+    def run(text):
+        with torch.inference_mode():
+            x = tok([prefix + text], return_tensors="pt", truncation=True, max_length=256).to(model.device)
+            y = model.generate(**x, num_beams=3, max_new_tokens=min(300, x.input_ids.shape[1] * 2 + 20), max_length=None)
+        return tok.batch_decode(y, skip_special_tokens=True)[0].strip()
+    run("Olá.")  # compile GPU kernels now, not on air
+    return run
+
+
+class Pieces:
+    """Streamer for generate(): token ids in, text pieces out, as soon as they exist."""
+    BYTE, TAG = re.compile(r"<0x([0-9A-F]{2})>$"), re.compile(r"<[a-z]{2,3}-[A-Z]{2}>")
+
+    def __init__(self, processor, emit):
+        self.tok, self.emit, self.raw = processor.tokenizer, emit, b""
+        self.skip = {processor.blank_token_id, processor.tokenizer.pad_token_id}
+
+    def put(self, value):
+        ids, text = [i for i in value.reshape(-1).tolist() if i not in self.skip], ""
+        for token in self.tok.convert_ids_to_tokens(ids):
+            byte = self.BYTE.match(token)
+            if byte:
+                self.raw += bytes([int(byte.group(1), 16)])
+                try:
+                    text, self.raw = text + self.raw.decode("utf-8"), b""
+                except UnicodeDecodeError:
+                    pass
+            elif not self.TAG.fullmatch(token.strip("▁")):
+                text += token.replace("▁", " ")
+        if text:
+            self.emit(text)
+
+    def end(self):
+        pass
+
+
+class Speech:
+    LOOKAHEAD = {"rapido": 6, "fiavel": 13}  # 0.56 s and 1.12 s of audio after each word
+    LANG = {"pt": "pt-PT", "en": "en-US"}
+    SOFT, HARD = int(os.environ.get("CAPSHOW_RENEW", 240)) * SR, 480 * SR  # decoder state grows, so renew it: at a pause, or at worst after 8 min
+
+    def __init__(self, model=None, processor=None):
+        import torch
+        self.torch = torch
+        cuda = torch.cuda.is_available()
+        if model is None:
+            from transformers import AutoModelForRNNT, AutoProcessor
+            from models import SPEECH
+            processor = AutoProcessor.from_pretrained(SPEECH)
+            model = AutoModelForRNNT.from_pretrained(SPEECH, dtype=torch.float16 if cuda else torch.float32)
+        self.p, self.model = processor, model.to("cuda" if cuda else "cpu").eval()
+        if self.model.generation_config.decoder_start_token_id is None:
+            self.model.generation_config.decoder_start_token_id = processor.blank_token_id
+
+    def _mel(self, audio, first, lang):
+        x = self.p(audio, sampling_rate=SR, is_streaming=True, is_first_audio_chunk=first,
+                   language=self.LANG[lang], return_tensors="pt")
+        return x.to(self.model.device, dtype=self.model.dtype)
+
+    def session(self, feed, begin, lang, mode, seg, changed):
+        """Transcribe from sample `begin`. Returns where the next session should start."""
+        p = self.p
+        p.set_num_lookahead_tokens(self.LOOKAHEAD[mode])
+        hop, half = p.feature_extractor.hop_length, p.feature_extractor.n_fft // 2
+        first_n, chunk_n = p.num_samples_first_audio_chunk, p.num_samples_per_audio_chunk
+        lag = p.streaming_latency_ms / 1000
+        state = {"end": begin, "t": 0.0}
+
+        if not feed.wait(begin + first_n, changed):
+            return begin, False
+        first = self._mel(feed.get(begin, begin + first_n), True, lang)
+
+        def chunks():
+            state["end"] = begin + first_n
+            state["t"] = state["end"] / SR
+            yield first.input_features[:, :p.num_mel_frames_first_audio_chunk, :]
+            frame, calm, flush = p.num_mel_frames_first_audio_chunk, 0, 0
+            while True:
+                a = begin + frame * hop - half
+                b = a + chunk_n
+                if not flush:
+                    seg.quiet(state["t"])
+                    late = feed.total - b
+                    if late > 12 * SR:
+                        send(k="warn", text="A placa gráfica não está a acompanhar. Saltei alguns segundos de áudio.")
+                        state["jump"] = feed.total - SR
+                    # A new decoder starts cleanly only when nobody is mid-word.
+                    if (not feed.wait(b, changed) or late > 12 * SR or b - begin > self.HARD
+                            or (b - begin > self.SOFT and calm >= 0.8 * SR)):
+                        flush = 1
+                        state["end"] = min(feed.total, max(state["end"], a))
+                if flush:
+                    if flush > 1 + int(1.3 * SR / chunk_n) + 1:
+                        return
+                    flush += 1
+                    audio = feed.get(a, b)
+                    audio[max(0, state["end"] - a):] = 0  # later audio belongs to the next session
+                else:
+                    audio = feed.get(a, b)
+                    calm = calm + chunk_n if np.sqrt(np.mean(audio ** 2)) < 0.004 else 0
+                    state["end"], state["t"] = b, b / SR
+                    send(k="lag", s=round(max(0, feed.total - b) / SR + lag, 2))
+                yield self._mel(audio, False, lang).input_features
+                frame += p.num_mel_frames_per_audio_chunk
+
+        extra = {k: v for k, v in first.items() if k not in ("input_features", "attention_mask")}
+        with self.torch.inference_mode():
+            self.model.generate(input_features=chunks(), streamer=Pieces(p, lambda s: seg.add(s, state["t"], lag)), **extra)
+        return state.get("jump", state["end"]), True
+
+
+class FakeSpeech:
+    """Scripted text for interface work and tests without a GPU."""
+    TEXT = {"pt": "Bom dia a todos e bem-vindos a este encontro. Hoje vamos falar sobre o futuro do trabalho e sobre a forma "
+                  "como a tecnologia está a mudar as nossas empresas. Agradeço ao Daniel Nunes, que preparou esta sessão. "
+                  "Depois da pausa para o almoço, teremos uma conversa com os nossos convidados. ",
+            "en": "Good morning everyone and welcome to this event. Today we are going to talk about the future of work "
+                  "and how technology is changing our companies. After the lunch break we will have a conversation with our guests. "}
+    SWAP = {"Bom dia": "Good morning everyone and welcome to this meeting.", "Hoje": "Today we are going to talk about the future of work and how technology is changing our companies.",
+            "Agradeço": "I would like to thank Daniel Nunes, who prepared this session.", "Depois": "After the lunch break, we will have a conversation with our guests.",
+            "Good": "Bom dia a todos e bem-vindos a este evento.", "Today": "Hoje vamos falar sobre o futuro do trabalho e sobre como a tecnologia está a mudar as nossas empresas.",
+            "After": "Depois da pausa para o almoço, teremos uma conversa com os nossos convidados."}
+
+    def session(self, feed, begin, lang, mode, seg, changed):
+        for word in self.TEXT[lang].split():
+            if not feed.wait(begin + SR * 3 // 10, changed):
+                return begin, True
+            begin += SR * 3 // 10
+            send(k="lag", s=0.8)
+            seg.add(" " + word, begin / SR, 0.6)
+        return begin, True
+
+    @classmethod
+    def load(cls, src, dst):
+        return lambda text: (time.sleep(0.4), next((v for k, v in cls.SWAP.items() if text.startswith(k)), "[" + text + "]"))[1]
+
+
+def main():
+    fake = "--fake" in sys.argv
+    feed, cfg = Feed(), {"lang": "pt", "mode": "rapido", "translate": True, "terms": []}
+    ver, ready = [0], threading.Event()
+    trans = Translator(FakeSpeech.load if fake else load_marian)
+
+    def phrase(pid, text):
+        if cfg["translate"]:
+            trans.jobs.put((pid, text, cfg["lang"], "en" if cfg["lang"] == "pt" else "pt"))
+    seg = Segmenter(phrase)
+
+    def reader():
+        src = sys.stdin.buffer
+        while True:
+            head = src.read(5)
+            if len(head) < 5:
+                os._exit(0)
+            body = src.read(struct.unpack("<I", head[1:])[0])
+            if head[:1] == b"A":
+                feed.push(np.frombuffer(body, np.float32))
+                continue
+            m = json.loads(body)
+            if m["k"] == "config":
+                if any(m[x] != cfg[x] for x in ("lang", "mode")):
+                    cfg["next"] = {x: m[x] for x in ("lang", "mode")}
+                    ver[0] += 1
+                cfg["translate"] = m["translate"]
+                seg.set_terms(m["terms"])
+            elif m["k"] == "start":
+                seg.next_id = m["id"]
+                feed.start()
+            elif m["k"] == "stop":
+                feed.stop()
+    threading.Thread(target=reader, daemon=True).start()
+
+    try:
+        send(k="state", state="loading")
+        gpu = "Simulação"
+        speech = FakeSpeech() if fake else Speech()
+        if not fake:
+            import torch
+            gpu = torch.cuda.get_device_name() if torch.cuda.is_available() else "CPU"
+            for pair in (("pt", "en"), ("en", "pt")):
+                trans.models[pair] = load_marian(*pair)
+            # Warm-up on noise, with its output thrown away.
+            class Mute(Segmenter):
+                def add(self, *_): pass
+            warm = Feed()
+            warm.start()
+            warm.push((np.random.default_rng(0).normal(0, 0.01, SR * 4)).astype(np.float32))
+            warm.stop()
+            speech.session(warm, 0, "pt", "rapido", Mute(lambda *_: None), lambda: False)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        send(k="state", state="error", text=f"{type(e).__name__}: {str(e)[:300]}")
+        os._exit(3)
+    trans.start()
+    send(k="state", state="ready", gpu=gpu, vram=vram())
+
+    epoch = -1
+    while True:
+        with feed.cond:
+            while feed.epoch == epoch or not (feed.live or feed.total):
+                feed.cond.wait()
+            epoch = feed.epoch
+        pos, more = 0, True
+        while True:
+            if "next" in cfg:
+                seg.close()
+                cfg.update(cfg.pop("next"))
+            seg.lang = cfg["lang"]
+            v = ver[0]
+            pos, more = speech.session(feed, pos, cfg["lang"], cfg["mode"], seg,
+                                       lambda: ver[0] != v or feed.epoch != epoch)
+            if feed.epoch != epoch or (not feed.live and ver[0] == v):
+                break
+        seg.close()
+        send(k="stopped", vram=vram())
+
+
+def vram():
+    if "--fake" in sys.argv:
+        return None
+    try:
+        import torch
+        return round(torch.cuda.max_memory_reserved() / 1e9, 1) if torch.cuda.is_available() else None
+    except ImportError:
+        return None
+
+
+if __name__ == "__main__":
+    os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+    main()

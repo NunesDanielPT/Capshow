@@ -4,7 +4,7 @@ name: release
 on:
   push:
     branches: [main]
-    paths: ["engine-bench/**", "launcher/**", "installer/**", ".github/workflows/release.yml"]
+    paths: ["app/**", "launcher/**", "installer/**", "tests/**", "setup.bat", ".github/workflows/release.yml"]
 concurrency:
   group: release
 permissions:
@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
@@ -25,8 +25,18 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           $info = "using System.Reflection;[assembly: AssemblyVersion(`"$v.0`")][assembly: AssemblyFileVersion(`"$v.0`")]"
           Set-Content dist\Version.cs $info
-          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /optimize /platform:x64 `
-            /win32icon:logo\capshow.ico /out:dist\CAPSHOW.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll launcher\Launcher.cs dist\Version.cs
+          # WebView2 control, from Microsoft's package on NuGet
+          $wv = '1.0.2903.40'
+          Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$wv" -OutFile dist\wv.zip
+          Expand-Archive dist\wv.zip dist\wv
+          New-Item -ItemType Directory -Force dist\app | Out-Null
+          $lib = (Get-ChildItem dist\wv\lib -Directory -Filter net4* | Select-Object -First 1).FullName
+          Copy-Item "$lib\Microsoft.Web.WebView2.Core.dll", "$lib\Microsoft.Web.WebView2.WinForms.dll", dist\wv\runtimes\win-x64\native\WebView2Loader.dll dist\app
+          Copy-Item dist\wv\LICENSE.txt dist\app\WebView2-LICENSE.txt
+          $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+          & "$fw\csc.exe" /nologo /codepage:65001 /target:winexe /optimize /platform:x64 /lib:dist\app `
+            /win32icon:logo\capshow.ico /out:dist\app\CAPSHOW.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll `
+            /r:Microsoft.Web.WebView2.Core.dll /r:Microsoft.Web.WebView2.WinForms.dll launcher\Shell.cs dist\Version.cs
           if ($LASTEXITCODE) { exit 1 }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; if ($LASTEXITCODE) { exit 1 } }
@@ -47,18 +57,38 @@ jobs:
           if ($key.DisplayVersion -ne $env:VERSION) { throw 'version' }
           $dir = $key.InstallLocation
           $exe = Join-Path $dir $cat.exe
-          $g = Start-Process $exe -PassThru; Start-Sleep 5
+          "APPDIR=$dir" >> $env:GITHUB_ENV
+          # First run shows the preparation page and must stay open
+          $g = Start-Process $exe -PassThru; Start-Sleep 8
           if ($g.HasExited) { throw 'window closed by itself' }
-          Stop-Process $g
-          cmd /c "`"$dir\1-instalar.bat`" < nul"
-          if ($LASTEXITCODE) { throw 'engine setup' }
-          Set-Content "$dir\audio\pt\a.mp3" x
-          Start-Process $exe -ArgumentList '--shot', "$PWD\dist\window.png" -Wait
-          $u = Start-Process "$dir\unins000.exe" -ArgumentList $silent -Wait -PassThru
-          Start-Sleep 5
-          "Left after uninstall:"; Get-ChildItem $dir -Recurse -File | ForEach-Object FullName
-          if (Test-Path "$dir\.venv") { throw 'uninstall left engines' }
-          if (-not (Test-Path "$dir\audio\pt\a.mp3")) { throw 'uninstall removed user audio' }
+          Stop-Process $g; Start-Sleep 2
+          cmd /c "`"$dir\setup.bat`" < nul"
+          if ($LASTEXITCODE) { throw 'setup failed' }
+          $p = Start-Process $exe -ArgumentList '--selftest', "$PWD\dist\window.json" -Wait -PassThru
+          Get-Content dist\window.json, "$dir\dados\app.log" -ErrorAction SilentlyContinue
+          if ($p.ExitCode) { throw "window test $($p.ExitCode)" }
+          if (Get-Process pythonw -ErrorAction SilentlyContinue) { throw 'server left running' }
+      - name: Caption real speech, translate, NDI, web page
+        timeout-minutes: 25
+        env:
+          CAPSHOW_CPU: "1"
+          PYTHONUTF8: "1"
+        run: |
+          & "$env:APPDIR\ferramentas\uv.exe" pip install --python "$env:APPDIR\.venv" piper-tts
+          & "$env:APPDIR\.venv\Scripts\python.exe" tests\e2e.py $env:APPDIR dist\e2e
+          if ($LASTEXITCODE) { Get-Content dist\e2e\dados\motor.log -Tail 30; exit 1 }
+      - name: Uninstall frees the space
+        run: |
+          $dir = $env:APPDIR
+          $gb = { [math]::Round((Get-ChildItem $dir -Recurse -File -Force | Measure-Object Length -Sum).Sum / 1GB, 2) }
+          "Before: $(& $gb) GB"
+          New-Item -ItemType Directory -Force "$dir\dados\transcricoes" | Out-Null
+          Set-Content "$dir\dados\transcricoes\minha.jsonl" x
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          Start-Sleep 8
+          "After: $(& $gb) GB"; Get-ChildItem $dir -Recurse -File -Force | ForEach-Object FullName
+          foreach ($d in '.venv','ferramentas','modelos','app') { if (Test-Path "$dir\$d") { throw "left $d" } }
+          if (-not (Test-Path "$dir\dados\transcricoes\minha.jsonl")) { throw 'transcript removed' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -74,4 +104,5 @@ jobs:
           $tags = gh release list --limit 200 --json tagName --jq '.[].tagName'
           if ($LASTEXITCODE) { exit 1 }
           if ($tags -contains "v$env:VERSION") { "v$env:VERSION is already published"; exit 0 }
-          gh release create "v$env:VERSION" "dist/CAPSHOW-Setup-$env:VERSION.exe" --target $env:GITHUB_SHA --title "CAPSHOW $env:VERSION (test version)" --notes-file docs/RELEASE_NOTES.md
+          if (Test-Path installer\HOLD) { 'On hold, not publishing'; exit 0 }
+          gh release create "v$env:VERSION" "dist/CAPSHOW-Setup-$env:VERSION.exe" --target $env:GITHUB_SHA --title "CAPSHOW $env:VERSION " --notes-file docs/RELEASE_NOTES.md

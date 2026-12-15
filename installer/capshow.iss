@@ -10,13 +10,14 @@ AppPublisher=Daniel Nunes
 AppPublisherURL=https://github.com/NunesDanielPT/Capshow
 UninstallDisplayName=CAPSHOW
 UninstallDisplayIcon={app}\CAPSHOW.exe
-; Per user and writable: engines, models and results live next to the app.
+; Per user and writable: engines, models and transcripts live next to the app.
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\CAPSHOW
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 ArchitecturesAllowed=x64compatible
-MinVersion=10.0
+MinVersion=10.0.17763
+CloseApplications=force
 OutputDir=..\dist
 OutputBaseFilename=CAPSHOW-Setup-{#AppVersion}
 SetupIconFile=..\logo\capshow.ico
@@ -27,14 +28,16 @@ Compression=lzma2
 Name: "pt"; MessagesFile: "compiler:Languages\Portuguese.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
-[Files]
-Source: "..\dist\CAPSHOW.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\engine-bench\*.bat"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\engine-bench\app\*"; DestDir: "{app}\app"; Excludes: "__pycache__"; Flags: ignoreversion
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\app"
+Type: files; Name: "{app}\1-instalar.bat"
+Type: files; Name: "{app}\2-testar.bat"
+Type: files; Name: "{app}\3-recalcular.bat"
 
-[Dirs]
-Name: "{app}\audio\pt"
-Name: "{app}\audio\en"
+[Files]
+Source: "..\dist\app\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\setup.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\app\*"; DestDir: "{app}\app"; Excludes: "__pycache__"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{autoprograms}\CAPSHOW"; Filename: "{app}\CAPSHOW.exe"
@@ -43,9 +46,14 @@ Name: "{autodesktop}\CAPSHOW"; Filename: "{app}\CAPSHOW.exe"
 [Run]
 Filename: "{app}\CAPSHOW.exe"; Description: "{cm:LaunchProgram,CAPSHOW}"; Flags: nowait postinstall skipifsilent
 
+[UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/f /t /im CAPSHOW.exe"; Flags: runhidden; RunOnceId: "stop"
+
 [UninstallDelete]
-; Audio and results belong to the user and stay.
+; Everything that was downloaded goes. Transcripts and settings (dados) belong to the user and stay.
 Type: filesandordirs; Name: "{app}\.venv"
 Type: filesandordirs; Name: "{app}\ferramentas"
 Type: filesandordirs; Name: "{app}\modelos"
 Type: filesandordirs; Name: "{app}\app"
+Type: files; Name: "{app}\dados\*.log"
+Type: files; Name: "{app}\dados\porta.txt"
