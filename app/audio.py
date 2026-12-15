@@ -195,9 +195,11 @@ class Device(Source):
             stream = None
             try:
                 q, last = queue.Queue(200), [time.monotonic()]
+                lost, told = [0], 0  # blocks Windows dropped before we got them
 
                 def cb(data, frames, t, flags):
                     last[0] = time.monotonic()
+                    lost[0] += bool(flags.input_overflow)
                     pick = [c for c in self.channels if c < data.shape[1]] or [0]
                     try:
                         q.put_nowait(data[:, pick].copy())
@@ -214,6 +216,9 @@ class Device(Source):
                         if time.monotonic() - last[0] > 3:
                             raise RuntimeError(tr("deixou de enviar áudio"))
                         continue
+                    if lost[0] >= max(1, told * 2):
+                        told = lost[0]
+                        print("audio input lost sound,", told, "times", flush=True)
                     # Two channels stay left and right. Any other number is mixed to both sides.
                     self.sink(res(a if a.shape[1] == 2 else np.repeat(a.mean(axis=1, keepdims=True), 2, axis=1)))
             except Exception as e:
