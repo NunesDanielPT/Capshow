@@ -27,9 +27,9 @@ Install from ShowKit, or from [Releases](https://github.com/NunesDanielPT/Capsho
 
 Turn on **Página web**, copy the address, then Add Input > Web Browser at 1920 x 1080. Addresses end in `/legendas/original`, `/legendas/traducao` or `/legendas/ambos`. Add `?som` to carry the desk's sound too.
 
-## Not there yet
+## Not tried yet
 
-Blackmagic key and fill. See [docs/PLAN.md](docs/PLAN.md).
+Blackmagic output is checked against simulated cards, not on a real one yet. See [docs/PLAN.md](docs/PLAN.md).
 
 ## Code
 

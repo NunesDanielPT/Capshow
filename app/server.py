@@ -460,7 +460,9 @@ class App:
         import aiohttp
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
-                async with s.get(f"https://api.github.com/repos/{REPO}/releases/latest", headers={"User-Agent": "CAPSHOW"}) as r:
+                # GitHub's own test machines share addresses that run out of anonymous requests.
+                key = os.environ.get("CAPSHOW_TOKEN")
+                async with s.get(f"https://api.github.com/repos/{REPO}/releases/latest", headers={"User-Agent": "CAPSHOW", **({"Authorization": "Bearer " + key} if key else {})}) as r:
                     r.raise_for_status()
                     d = await r.json()
             latest = d["tag_name"].lstrip("v")

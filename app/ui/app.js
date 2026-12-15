@@ -280,7 +280,7 @@ function carried() {
   if (M.ndi.on) on[M.ndi.content].push('NDI');
   if (hdmiOn) on[M.hdmi.content].push('HDMI');
   if (M.deck.on) on[M.deck.content].push('SDI');
-  $$('#view button').forEach(b => { b.textContent = T(NAMES[b.dataset.v]) + (on[b.dataset.v].length ? ` (${on[b.dataset.v].join(', ')})` : ''); });
+  $$('#view button').forEach(b => { const o = on[b.dataset.v].join(', '); b.title = o; b.replaceChildren(T(NAMES[b.dataset.v]), ...(o ? [el('small', {textContent: ` (${o})`})] : [])); });
 }
 $('#o-voice input').onchange = e => {
   if (S.voice.ready) return send('voice', {on: e.target.checked});
