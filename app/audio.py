@@ -16,8 +16,8 @@ FORMAT = "bestaudio[ext=webm]/bestaudio/best"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def devices(refresh=False):
-    """Input devices. On Windows only WASAPI, so each card is listed once."""
+def devices(refresh=False, kind="input"):
+    """Input or output devices. On Windows only WASAPI, so each card is listed once."""
     try:
         import sounddevice as sd
         if refresh:
@@ -27,14 +27,84 @@ def devices(refresh=False):
         wanted = [i for i, a in enumerate(apis) if "WASAPI" in a["name"]] or range(len(apis))
         out = []
         for i, d in enumerate(sd.query_devices()):
-            if d["max_input_channels"] > 0 and d["hostapi"] in wanted:
+            if d[f"max_{kind}_channels"] > 0 and d["hostapi"] in wanted:
                 low = d["name"].lower()
-                out.append(dict(index=i, name=d["name"], channels=d["max_input_channels"],
+                out.append(dict(index=i, name=d["name"], channels=d[f"max_{kind}_channels"],
                                 dante="dante" in low or "dvs" in low))
         return out
     except Exception as e:
         print("audio devices:", repr(e), flush=True)
         return []
+
+
+class Listener:
+    """Plays what the engine hears on a chosen output, so the operator can check it."""
+    AHEAD = 0.12  # seconds kept in hand, against small gaps
+
+    def __init__(self, name, volume, status):
+        self.name, self.volume, self.status = name, volume, status
+        self.queue, self.closed = queue.Queue(400), threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def push(self, x):
+        try:
+            self.queue.put_nowait(x)
+        except queue.Full:
+            pass
+
+    def close(self):
+        self.closed.set()
+
+    def _run(self):
+        try:
+            import av
+            import sounddevice as sd
+            outs = devices(kind="output")
+            if self.name:
+                found = next((d for d in outs if d["name"] == self.name), None)
+                if not found:
+                    raise RuntimeError("a saída escolhida não está ligada")
+                index = found["index"]
+            else:
+                index = sd.default.device[1]
+                # The system default belongs to another driver; find the same card in our list.
+                base = sd.query_devices(index)["name"] if index >= 0 else ""
+                found = next((d for d in outs if base and d["name"].startswith(base[:30])), outs[0] if outs else None)
+                if not found:
+                    raise RuntimeError("não há nenhuma saída de som")
+                index = found["index"]
+            rate, chans = int(sd.query_devices(index)["default_samplerate"]), min(2, found["channels"])
+            res, lock, buf = av.AudioResampler(format="flt", layout="mono", rate=rate), threading.Lock(), [np.zeros(0, np.float32)]
+            playing = [False]
+
+            def cb(out, frames, t, flags):
+                with lock:
+                    if not playing[0] and len(buf[0]) < self.AHEAD * rate:
+                        out[:] = 0
+                        return
+                    part, buf[0] = buf[0][:frames], buf[0][frames:]
+                playing[0] = len(part) == frames
+                out[:] = 0
+                out[:len(part)] = (np.clip(part * (self.volume / 100) ** 2, -1, 1))[:, None]
+            with sd.OutputStream(device=index, channels=chans, samplerate=rate, dtype="float32", callback=cb):
+                self.status(True, found["name"])
+                while not self.closed.is_set():
+                    try:
+                        x = self.queue.get(timeout=0.3)
+                    except queue.Empty:
+                        continue
+                    f = av.AudioFrame.from_ndarray(x.reshape(1, -1).astype(np.float32), format="flt", layout="mono")
+                    f.sample_rate = SR
+                    new = [r.to_ndarray().reshape(-1) for r in res.resample(f)]
+                    with lock:
+                        buf[0] = np.concatenate([buf[0], *new])
+                        # Never drift behind the room: keep only the newest sound.
+                        if len(buf[0]) > 0.6 * rate:
+                            buf[0] = buf[0][-int(self.AHEAD * 2 * rate):]
+        except Exception as e:
+            print("listen:", repr(e), flush=True)
+            text = str(e) if isinstance(e, RuntimeError) else "a placa de saída recusou"
+            self.status(False, f"Não consigo tocar o som: {text}.")
 
 
 class Source:

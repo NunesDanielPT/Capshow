@@ -9,7 +9,7 @@ const el = (tag, props = {}, ...kids) => {
 };
 const NAMES = {original: 'Original', traducao: 'Tradução', ambos: 'Ambos'}, LANG = {pt: 'Português', en: 'Inglês'};
 const KINDS = [['txt', 'TXT'], ['csv', 'Excel (CSV)'], ['srt-original', 'SRT original'], ['srt-traducao', 'SRT tradução']];
-let S = null, lists = {devices: [], ips: [], fonts: {}}, rows = [], ws, host = window.chrome?.webview, monitors = [], hdmiOn = false, version = '';
+let S = null, lists = {devices: [], outputs: [], ips: [], fonts: {}}, rows = [], ws, host = window.chrome?.webview, monitors = [], hdmiOn = false, version = '';
 const view = {
   get: (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* only a preference */ } },
@@ -80,11 +80,15 @@ $('#go').onclick = () => {
   if (S.state === 'ao vivo' && confirm('Terminar o direto? A transcrição já está guardada.')) send('stop');
 };
 $('#hide').onclick = () => send('hide', {on: !S.hidden});
+$('#listen').onclick = () => send('listen', {on: !S.listen.on});
+$('#volume').oninput = e => { clearTimeout(volumeTimer); volumeTimer = setTimeout(() => send('listen', {volume: +e.target.value}), 60); };
+let volumeTimer, earError = '';
 $('#clear').onclick = () => send('clear');
 document.addEventListener('keydown', e => {
   if (e.ctrlKey || e.altKey || e.metaKey || e.target.closest('input,select,textarea')) return;
   if (e.key.toLowerCase() === 'e') send('hide', {on: !S.hidden});
   if (e.key.toLowerCase() === 'l') send('clear');
+  if (e.key.toLowerCase() === 'o') send('listen', {on: !S.listen.on});
 });
 $('#event').onchange = e => {
   if (e.target.value !== '+') return send('open', {id: e.target.value});
@@ -119,6 +123,10 @@ function paint() {
   $('#airnote').textContent = S.hidden ? 'Legendas escondidas' : live ? '' : 'Nada no ar';
   $('#from').textContent = LANG[S.event.lang]; $('#to').textContent = S.event.translate ? LANG[S.event.lang === 'pt' ? 'en' : 'pt'] : 'sem tradução';
   $('#translate').checked = S.event.translate;
+  $('#listen').setAttribute('aria-pressed', S.listen.on); $('#listen').textContent = S.listen.on ? 'A ouvir' : 'Ouvir entrada';
+  if (document.activeElement !== $('#volume')) $('#volume').value = S.machine.listen.volume;
+  if (!S.listen.on && S.listen.msg && S.listen.msg !== earError) notice(S.listen.msg);
+  earError = S.listen.on ? '' : S.listen.msg;
   const a = S.machine.audio, n = $('#soundnote');
   const bad = S.source.msg || (S.source.silent ? 'Sem som há mais de 8 segundos' : '');
   n.className = bad ? 'bad' : '';
@@ -139,7 +147,30 @@ function clock() {
 }
 setInterval(clock, 500);
 let lag = null, hold = 0;
+/* Last 12 seconds of sound, newest on the right. */
+const past = new Float32Array(150);
+let loud = 0, loudAt = 0;
+function wave(peak) {
+  past.copyWithin(0, 1); past[149] = peak;
+  const now = performance.now();
+  if (peak >= loud || now - loudAt > 1500) { loud = peak; loudAt = now; }
+  const d = $('#db');
+  d.textContent = loud < 0.001 ? '−∞ dB' : `${(20 * Math.log10(loud)).toFixed(0).replace('-', '−')} dB`;
+  d.className = loud > 0.97 ? 'hot' : '';
+  const c = $('#wave'), r = devicePixelRatio, w = Math.round(c.clientWidth * r), h = Math.round(c.clientHeight * r);
+  if (!w) return;
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const g = c.getContext('2d'), step = w / 150;
+  g.clearRect(0, 0, w, h);
+  past.forEach((v, i) => {
+    // Square root, so a quiet voice is still visible.
+    const y = Math.max(r, Math.sqrt(v) * h);
+    g.fillStyle = v > 0.97 ? '#ff6a58' : v > 0.002 ? '#e4e5e2' : '#5b6063';
+    g.fillRect(i * step, (h - y) / 2, Math.max(1, step - r), y);
+  });
+}
 function meter(m) {
+  wave(m.peak);
   lag = m.lag;
   const pos = v => v < 0.001 ? 0 : Math.max(0, Math.min(1, 1 + 20 * Math.log10(v) / 60));
   hold = Math.max(pos(m.peak), hold - 0.012);
@@ -306,6 +337,9 @@ function settings(force) {
         el('p', {className: 'hint', textContent: 'Aceita srt://, rtmp://, rtsp://, udp:// e https://, incluindo páginas como o YouTube. Só é usado o som.'}),
       ]),
       S.source.msg ? el('p', {className: 'locked', textContent: S.source.msg}) : S.source.ok ? el('p', {className: 'hint', textContent: 'Ligada e a receber som.'}) : null),
+    el('section', {}, el('h2', {textContent: 'Escuta'}),
+      row('Ouvir em', sel(Object.fromEntries([['', 'Saída predefinida do Windows'], ...lists.outputs.map(d => [d.name, d.name])]), M.listen.device, v => send('listen', {device: v}))),
+      el('p', {className: 'hint', textContent: 'Toca o som tal como o motor o recebe, só para ti. Usa auscultadores: em colunas, um microfone aberto pode apitar. Podes ligar e mudar isto ao vivo.'})),
     el('section', {}, el('h2', {textContent: 'Legendas'}),
       row('Atraso', sel({rapido: 'Rápido, cerca de 1 segundo', fiavel: 'Mais fiável, cerca de 1,5 segundos'}, S.event.mode, v => send('event', {mode: v}), live)),
       row('Limpar depois de', sel({3: '3 s de silêncio', 6: '6 s de silêncio', 10: '10 s de silêncio', 20: '20 s de silêncio', 0: 'Nunca'}, String(S.event.clearAfter), v => send('event', {clearAfter: +v})))),

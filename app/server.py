@@ -52,6 +52,7 @@ class App:
         self.dirty = asyncio.Event()
         self.script, self.rows, self.next_id, self.live_since = None, [], 1, None
         self.proc, self.test_stream, self.pending = None, False, []
+        self.ear, self.ear_msg = None, ""
 
     # ---------- engine ----------
     async def engine_loop(self):
@@ -209,7 +210,29 @@ class App:
         self.src_ok, self.src_msg = ok, msg
         self.push_state()
 
+    def listen(self, on):
+        if self.ear:
+            self.ear.close()
+        self.ear, self.ear_msg = None, ""
+        if not on:
+            return
+        loop, token = asyncio.get_running_loop(), object()
+        self.ear_token = token
+
+        def status(ok, msg):
+            def do():
+                if self.ear_token is token and self.ear:
+                    self.ear_msg = msg
+                    if not ok:
+                        self.ear = None
+                    self.push_state()
+            loop.call_soon_threadsafe(do)
+        s = self.set.machine["listen"]
+        self.ear = audio.Listener(s["device"], s["volume"], status)
+
     def on_audio(self, x):
+        if self.ear:
+            self.ear.push(x)
         self.peak = max(self.peak, float(np.abs(x).max()) if len(x) else 0)
         self.rms = max(self.rms, float(np.sqrt(np.mean(x ** 2))) if len(x) else 0)
         if self.peak > 0.003:
@@ -380,7 +403,7 @@ class App:
         return dict(t="state", state=self.state, since=self.live_since, hidden=self.hidden, engine=self.engine, warn=self.warn,
                     machine=self.set.machine, event=self.set.event, events=[dict(id=e["id"], name=e["name"]) for e in self.set.events],
                     source=dict(ok=self.src_ok, msg=self.src_msg, silent=self.silent, testing=self.test_stream),
-                    ndi=dict(msg=self.ndi_msg), web=dict(msg=self.web_msg, viewers=self.viewers, ok=bool(self.web)))
+                    listen=dict(on=bool(self.ear), msg=self.ear_msg), ndi=dict(msg=self.ndi_msg), web=dict(msg=self.web_msg, viewers=self.viewers, ok=bool(self.web)))
 
     def tell(self, msg):
         data = json.dumps(msg, ensure_ascii=False)
@@ -419,6 +442,20 @@ class App:
             M["audio"] = a
             self.test_stream = bool(m.get("test", False)) if a["kind"] == "stream" else False
             self.source()
+        elif c == "listen":
+            s, on = M["listen"], bool(m.get("on", self.ear))
+            if "volume" in m:
+                s["volume"] = max(0, min(100, int(m["volume"])))
+                if self.ear:
+                    self.ear.volume = s["volume"]
+            if "device" in m:
+                s["device"] = str(m["device"])
+            if "device" in m and on or on != bool(self.ear):
+                self.listen(on)
+            # A stream is only connected during a show: to hear it before, connect it now.
+            if on and M["audio"]["kind"] == "stream" and not live:
+                self.test_stream = True
+                self.source()
         elif c == "ndi":
             n = M["ndi"]
             n["on"] = bool(m.get("on", n["on"]))
@@ -540,12 +577,17 @@ class App:
         if refresh and self.src:
             self.src.close()
             self.src, self.src_key = None, None
+        if refresh:
+            heard = bool(self.ear)
+            self.listen(False)
             await asyncio.sleep(0.7)
         devs = await asyncio.to_thread(audio.devices, refresh)
+        outs = await asyncio.to_thread(audio.devices, False, "output")
         if refresh:
             self.source()
+            self.listen(heard)
         fonts = await asyncio.to_thread(render.fonts)
-        return web.json_response(dict(devices=devs, ips=addresses(), fonts={k: list(v) for k, v in sorted(fonts.items(), key=lambda x: (x[0] != render.OWN, x[0].lower()))}))
+        return web.json_response(dict(devices=devs, outputs=outs, ips=addresses(), fonts={k: list(v) for k, v in sorted(fonts.items(), key=lambda x: (x[0] != render.OWN, x[0].lower()))}))
 
     async def h_disk(self, r):
         def size():

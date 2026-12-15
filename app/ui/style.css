@@ -41,7 +41,7 @@ main>section{display:none;height:100%}
 main>section.on{display:grid}
 #direto,#aspeto{grid-template-columns:minmax(0,1.75fr) minmax(330px,1fr);gap:20px;padding:20px}
 .left{display:flex;flex-direction:column;gap:14px;min-width:0;min-height:0}
-.monitor{position:relative;aspect-ratio:16/9;width:100%;max-width:calc((100vh - 340px)*16/9);background:#17191b;outline:3px solid #17191b;align-self:center}
+.monitor{position:relative;aspect-ratio:16/9;width:100%;max-width:calc((100vh - 405px)*16/9);background:#17191b;outline:3px solid #17191b;align-self:center}
 #aspeto .monitor{max-width:calc((100vh - 190px)*16/9)}
 .monitor.claro{background:#c9d3d8}.monitor.cor{background:var(--key)}
 .live #air{outline:4px solid var(--red)}
@@ -54,6 +54,11 @@ main>section.on{display:grid}
 .seg button{background:none;color:var(--soft);padding:5px 11px;border-radius:3px}
 .seg button[aria-pressed=true]{background:var(--ink);color:#222;font-weight:600}
 #hide[aria-pressed=true]{background:var(--yellow);color:#221d00;font-weight:600}
+.input{display:grid;grid-template-columns:minmax(0,1fr) 74px 150px;gap:14px;align-items:center}
+#wave{width:100%;height:52px;background:#17191b;display:block}
+#db{text-align:right;font-weight:600;font-size:17px;white-space:nowrap}#db.hot{color:var(--bad)}
+.ear{display:grid;gap:4px}.ear input{margin:0}
+#listen[aria-pressed=true]{background:var(--ink);color:#222;font-weight:600}
 .sound{display:flex;align-items:center;gap:14px}
 .sound p{color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%}.sound p.bad{color:var(--bad);white-space:normal}
 /* Fixed width: the buttons used in a show must never move. */

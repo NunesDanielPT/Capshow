@@ -13,6 +13,7 @@ from render import STYLE
 DATA = Path(os.environ.get("CAPSHOW_DATA") or Path(__file__).resolve().parent.parent / "dados")
 SESSIONS = DATA / "transcricoes"
 MACHINE = dict(audio=dict(kind="device", device="", channels=[0], url=""),
+               listen=dict(device="", volume=70),
                ndi=dict(on=False, name="CAPSHOW", content="original"),
                web=dict(on=False, ip="0.0.0.0", port=8711),
                hdmi=dict(monitor="", content="original", key="#00B140"), event="")

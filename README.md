@@ -7,6 +7,7 @@ Live captions and translation for events on Windows. Speech from the sound desk,
 ## Features
 
 - **Audio:** sound card, Dante Virtual Soundcard, or a stream (SRT, RTMP, RTSP, UDP, HTTPS and pages such as YouTube). Locked while live.
+- **Input preview:** waveform, peak level and headphone listening.
 - **Outputs, switchable while live:** NDI with transparency, a transparent web page for vMix or OBS, and fullscreen HDMI on a key colour. NDI and HDMI each show the original, the translation or both, and the web page has one address for each.
 - **Preview** of what is on air, drawn from the same picture the outputs use.
 - **Transcript** saved phrase by phrase with time, original and translation. Exports to TXT, CSV, and SRT in each language.
