@@ -45,6 +45,7 @@ Name: "{autodesktop}\CAPSHOW"; Filename: "{app}\CAPSHOW.exe"
 
 [Run]
 Filename: "{app}\CAPSHOW.exe"; Description: "{cm:LaunchProgram,CAPSHOW}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\CAPSHOW.exe"; Flags: nowait; Check: Relaunch
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /t /im CAPSHOW.exe"; Flags: runhidden; RunOnceId: "stop"
@@ -57,3 +58,10 @@ Type: filesandordirs; Name: "{app}\modelos"
 Type: filesandordirs; Name: "{app}\app"
 Type: files; Name: "{app}\dados\*.log"
 Type: files; Name: "{app}\dados\porta.txt"
+
+[Code]
+function Relaunch: Boolean;
+begin
+  { The app's own updater asks to be opened again }
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;

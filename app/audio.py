@@ -1,5 +1,4 @@
-"""Audio sources. Each one calls sink(mono float32 at 16 kHz) from its own thread."""
-import os
+"""Audio sources and playback. A source calls sink(mono float32 at 16 kHz, levels) from its own thread."""
 import queue
 import re
 import subprocess
@@ -10,101 +9,157 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
+from i18n import tr
+
 SR = 16000
 SCHEMES = {"srt", "rtmp", "rtmps", "http", "https", "rtsp", "udp", "rtp"}
 FORMAT = "bestaudio[ext=webm]/bestaudio/best"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def com():
+    """Windows sound needs COM on every thread that opens a card."""
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.ole32.CoInitializeEx(None, 0)
+
+
+def _cards(kind):
+    import sounddevice as sd
+    apis = sd.query_hostapis()
+    for i, d in enumerate(sd.query_devices()):
+        if d[f"max_{kind}_channels"] > 0:
+            yield i, d, apis[d["hostapi"]]["name"]
+
+
 def devices(refresh=False, kind="input"):
-    """Input or output devices. On Windows only WASAPI, so each card is listed once."""
+    """Input or output devices. On Windows only WASAPI names, so each card is listed once."""
     try:
         import sounddevice as sd
+        com()
         if refresh:
             sd._terminate()
             sd._initialize()
-        apis = sd.query_hostapis()
-        wanted = [i for i, a in enumerate(apis) if "WASAPI" in a["name"]] or range(len(apis))
-        out = []
-        for i, d in enumerate(sd.query_devices()):
-            if d[f"max_{kind}_channels"] > 0 and d["hostapi"] in wanted:
-                low = d["name"].lower()
-                out.append(dict(index=i, name=d["name"], channels=d[f"max_{kind}_channels"],
-                                dante="dante" in low or "dvs" in low))
-        return out
+        cards = list(_cards(kind))
+        if any("WASAPI" in api for _, _, api in cards):
+            cards = [c for c in cards if "WASAPI" in c[2]]
+        return [dict(index=i, name=d["name"], channels=d[f"max_{kind}_channels"],
+                     dante="dante" in d["name"].lower() or "dvs" in d["name"].lower()) for i, d, _ in cards]
     except Exception as e:
         print("audio devices:", repr(e), flush=True)
         return []
 
 
-class Listener:
-    """Plays what the engine hears on a chosen output, so the operator can check it."""
+def ways(name, kind):
+    """Every way Windows offers to open this card, best first. Some drivers refuse one and accept another."""
+    import sounddevice as sd
+    order = ("WASAPI", "DirectSound", "MME")
+    cards = list(_cards(kind))
+    if not name:
+        index = sd.default.device[0 if kind == "input" else 1]
+        name = sd.query_devices(index)["name"] if index >= 0 else ""
+    found = []
+    for i, d, api in cards:
+        # MME cuts names at 31 characters.
+        if d["name"] == name or (name and min(len(d["name"]), len(name)) >= 20 and (d["name"].startswith(name[:30]) or name.startswith(d["name"][:30]))):
+            rank = next((k for k, o in enumerate(order) if o in api), None)
+            if rank is not None or sys.platform != "win32":
+                found.append((rank or 0, i, d, api))
+    return [x[1:] for x in sorted(found, key=lambda x: x[0])]
+
+
+def open_card(name, kind, make):
+    """Open with the first way that really starts. Returns (stream, name, rate)."""
+    com()
+    options = ways(name, kind)
+    if not options:
+        raise RuntimeError(tr("não está ligada"))
+    for index, d, api in options:
+        top = d[f"max_{kind}_channels"]
+        for chans in ([top] if kind == "input" else dict.fromkeys((min(2, top), top, 1))):
+            rate = int(d["default_samplerate"])
+            stream = None
+            try:
+                stream = make(index, chans, rate)
+                stream.start()
+                print(f"audio {kind}: {d['name']} via {api}, {chans} ch, {rate} Hz", flush=True)
+                return stream, d["name"], rate
+            except Exception as e:
+                print(f"audio {kind}: {d['name']} via {api}, {chans} ch refused: {e!r}", flush=True)
+                if stream:
+                    stream.close()
+    raise RuntimeError(tr("o Windows não a deixou abrir"))
+
+
+class Speaker:
+    """Plays sound on a chosen output. `live` keeps only the newest sound; otherwise nothing is skipped."""
     AHEAD = 0.12  # seconds kept in hand, against small gaps
 
-    def __init__(self, name, volume, status):
-        self.name, self.volume, self.status = name, volume, status
-        self.queue, self.closed = queue.Queue(400), threading.Event()
+    def __init__(self, name, volume, status, rate=SR, live=True):
+        self.name, self.volume, self.status, self.rate, self.live = name, volume, status, rate, live
+        self.queue, self.closed, self.lock = queue.Queue(), threading.Event(), threading.Lock()
+        self.buf, self.waiting, self.out_rate = np.zeros(0, np.float32), 0, 48000
         threading.Thread(target=self._run, daemon=True).start()
 
     def push(self, x):
-        try:
-            self.queue.put_nowait(x)
-        except queue.Full:
-            pass
+        with self.lock:
+            self.waiting += len(x)
+        self.queue.put(x)
+
+    def left(self):
+        """Seconds still to be played."""
+        return self.waiting / self.rate + len(self.buf) / self.out_rate
 
     def close(self):
         self.closed.set()
 
     def _run(self):
+        stream = None
         try:
             import av
             import sounddevice as sd
-            outs = devices(kind="output")
-            if self.name:
-                found = next((d for d in outs if d["name"] == self.name), None)
-                if not found:
-                    raise RuntimeError("a saída escolhida não está ligada")
-                index = found["index"]
-            else:
-                index = sd.default.device[1]
-                # The system default belongs to another driver; find the same card in our list.
-                base = sd.query_devices(index)["name"] if index >= 0 else ""
-                found = next((d for d in outs if base and d["name"].startswith(base[:30])), outs[0] if outs else None)
-                if not found:
-                    raise RuntimeError("não há nenhuma saída de som")
-                index = found["index"]
-            rate, chans = int(sd.query_devices(index)["default_samplerate"]), min(2, found["channels"])
-            res, lock, buf = av.AudioResampler(format="flt", layout="mono", rate=rate), threading.Lock(), [np.zeros(0, np.float32)]
             playing = [False]
 
             def cb(out, frames, t, flags):
-                with lock:
-                    if not playing[0] and len(buf[0]) < self.AHEAD * rate:
-                        out[:] = 0
-                        return
-                    part, buf[0] = buf[0][:frames], buf[0][frames:]
-                playing[0] = len(part) == frames
                 out[:] = 0
-                out[:len(part)] = (np.clip(part * (self.volume / 100) ** 2, -1, 1))[:, None]
-            with sd.OutputStream(device=index, channels=chans, samplerate=rate, dtype="float32", callback=cb):
-                self.status(True, found["name"])
-                while not self.closed.is_set():
-                    try:
-                        x = self.queue.get(timeout=0.3)
-                    except queue.Empty:
-                        continue
-                    f = av.AudioFrame.from_ndarray(x.reshape(1, -1).astype(np.float32), format="flt", layout="mono")
-                    f.sample_rate = SR
-                    new = [r.to_ndarray().reshape(-1) for r in res.resample(f)]
-                    with lock:
-                        buf[0] = np.concatenate([buf[0], *new])
-                        # Never drift behind the room: keep only the newest sound.
-                        if len(buf[0]) > 0.6 * rate:
-                            buf[0] = buf[0][-int(self.AHEAD * 2 * rate):]
+                with self.lock:
+                    if not playing[0] and len(self.buf) < self.AHEAD * self.out_rate and (self.live or self.waiting or not len(self.buf)):
+                        return
+                    part, self.buf = self.buf[:frames], self.buf[frames:]
+                playing[0] = len(part) == frames
+                out[:len(part)] = np.clip(part * (self.volume / 100) ** 2, -1, 1)[:, None]
+            stream, name, self.out_rate = open_card(self.name, "output", lambda i, c, r: sd.OutputStream(
+                device=i, channels=c, samplerate=r, dtype="float32", callback=cb))
+            res = av.AudioResampler(format="flt", layout="mono", rate=self.out_rate)
+            self.status(True, name)
+            while not self.closed.is_set():
+                try:
+                    x = self.queue.get(timeout=0.3)
+                except queue.Empty:
+                    if not stream.active:
+                        raise RuntimeError(tr("foi desligada"))
+                    continue
+                f = av.AudioFrame.from_ndarray(x.reshape(1, -1).astype(np.float32), format="flt", layout="mono")
+                f.sample_rate = self.rate
+                new = [r.to_ndarray().reshape(-1) for r in res.resample(f)]
+                with self.lock:
+                    self.waiting -= len(x)
+                    self.buf = np.concatenate([self.buf, *new])
+                    # Never drift behind the room: keep only the newest sound.
+                    if self.live and len(self.buf) > 0.6 * self.out_rate:
+                        self.buf = self.buf[-int(self.AHEAD * 2 * self.out_rate):]
         except Exception as e:
-            print("listen:", repr(e), flush=True)
-            text = str(e) if isinstance(e, RuntimeError) else "a placa de saída recusou"
-            self.status(False, f"Não consigo tocar o som: {text}.")
+            print("speaker:", repr(e), flush=True)
+            why = str(e) if isinstance(e, RuntimeError) else tr("o Windows não a deixou abrir")
+            self.status(False, tr("Não consigo tocar o som na placa “{name}”: {why}.", name=self.name or "Windows", why=why))
+        finally:
+            if stream:
+                stream.close()
+
+
+def levels(a):
+    """(peak, rms) for up to two channels; a = samples x channels."""
+    return [(float(np.abs(a[:, c]).max()), float(np.sqrt(np.mean(a[:, c] ** 2)))) for c in range(min(2, a.shape[1]))] if len(a) else []
 
 
 class Source:
@@ -127,46 +182,47 @@ class Device(Source):
         import av
         import sounddevice as sd
         while not self.closed.is_set():
+            stream = None
             try:
-                found = next((d for d in devices() if d["name"] == self.name), None)
-                if not found:
-                    raise RuntimeError("não encontrada")
-                info = sd.query_devices(found["index"])
-                rate, pick = int(info["default_samplerate"]), [c for c in self.channels if c < found["channels"]] or [0]
                 q, last = queue.Queue(200), [time.monotonic()]
 
                 def cb(data, frames, t, flags):
                     last[0] = time.monotonic()
+                    pick = [c for c in self.channels if c < data.shape[1]] or [0]
                     try:
-                        q.put_nowait(data[:, pick].mean(axis=1))
+                        q.put_nowait(data[:, pick].copy())
                     except queue.Full:
                         pass
+                stream, _, rate = open_card(self.name, "input", lambda i, c, r: sd.InputStream(
+                    device=i, channels=c, samplerate=r, dtype="float32", blocksize=r // 20, callback=cb))
                 res = av.AudioResampler(format="flt", layout="mono", rate=SR)
-                with sd.InputStream(device=found["index"], channels=found["channels"], samplerate=rate,
-                                    dtype="float32", blocksize=rate // 20, callback=cb):
-                    self.status(True, "")
-                    while not self.closed.is_set():
-                        try:
-                            a = q.get(timeout=0.5)
-                        except queue.Empty:
-                            if time.monotonic() - last[0] > 3:
-                                raise RuntimeError("deixou de enviar áudio")
-                            continue
-                        f = av.AudioFrame.from_ndarray(a.reshape(1, -1).astype(np.float32), format="flt", layout="mono")
-                        f.sample_rate = rate
-                        for r in res.resample(f):
-                            self.sink(r.to_ndarray().reshape(-1).astype(np.float32))
+                self.status(True, "")
+                while not self.closed.is_set():
+                    try:
+                        a = q.get(timeout=0.5)
+                    except queue.Empty:
+                        if time.monotonic() - last[0] > 3:
+                            raise RuntimeError(tr("deixou de enviar áudio"))
+                        continue
+                    f = av.AudioFrame.from_ndarray(a.mean(axis=1).reshape(1, -1).astype(np.float32), format="flt", layout="mono")
+                    f.sample_rate = rate
+                    for k, x in enumerate(res.resample(f)):
+                        self.sink(x.to_ndarray().reshape(-1).astype(np.float32), levels(a) if k == 0 else [])
             except Exception as e:
                 print("device:", repr(e), flush=True)
-                self.status(False, f"Placa “{self.name}”: {e}. A tentar de novo.")
+                why = str(e) if isinstance(e, RuntimeError) else tr("o Windows não a deixou abrir")
+                self.status(False, tr("Placa “{name}”: {why}. A tentar de novo.", name=self.name, why=why))
                 self.closed.wait(2)
+            finally:
+                if stream:
+                    stream.close()
 
 
 def resolve(url):
     """(address, headers, piped). Piped = yt-dlp has to fetch the sound itself."""
     parts = urlsplit(url)
     if parts.scheme not in SCHEMES or not parts.netloc:
-        raise ValueError("Endereço inválido. Usa srt://, rtmp://, rtsp://, udp:// ou https://")
+        raise ValueError(tr("Endereço inválido. Usa srt://, rtmp://, rtsp://, udp:// ou https://"))
     media = (".m3u8", ".mp3", ".aac", ".ts", ".mp4", ".wav", ".ogg", ".opus", ".flac", ".mpd", ".m4a")
     if parts.scheme not in ("http", "https") or parts.path.lower().endswith(media):
         return url, {}, False
@@ -180,12 +236,12 @@ def resolve(url):
         if "unsupported url" in text:
             return url, {}, False  # plain audio servers (Icecast) have no extension
         if "sign in" in text or "log in" in text or "login" in text:
-            raise PageError("Este site está a pedir login para este vídeo.")
+            raise PageError(tr("Este site está a pedir login para este vídeo."))
         if any(x in text for x in ("private", "unavailable", "removed", "not available")):
-            raise PageError("Este vídeo não está disponível.")
+            raise PageError(tr("Este vídeo não está disponível."))
         if "live event will begin" in text or "premieres in" in text:
-            raise PageError("Este direto ainda não começou.")
-        raise PageError("Não consegui abrir esta página.")
+            raise PageError(tr("Este direto ainda não começou."))
+        raise PageError(tr("Não consegui abrir esta página."))
     if info.get("is_live") or "m3u8" in (info.get("protocol") or ""):
         return info["url"], info.get("http_headers") or {}, False
     # YouTube refuses recordings (403) unless they are asked for in small ranges, which yt-dlp does.
@@ -230,7 +286,7 @@ class Stream(Source):
                 cmd = [exe, "-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"]
                 if url.startswith("http") and headers:
                     cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
-                cmd += ["-i", "pipe:0" if piped else url, "-vn", "-ac", "1", "-ar", str(SR), "-f", "f32le", "pipe:1"]
+                cmd += ["-i", "pipe:0" if piped else url, "-vn", "-ac", "2", "-ar", str(SR), "-f", "f32le", "pipe:1"]
                 if self.closed.is_set():
                     return
                 if piped:
@@ -260,15 +316,15 @@ class Stream(Source):
                 threading.Thread(target=watchdog, daemon=True).start()
                 t0, sent = None, 0
                 while not self.closed.is_set():
-                    raw = self.proc.stdout.read(SR // 20 * 4)
+                    raw = self.proc.stdout.read(SR // 20 * 8)
                     beat[0] = time.monotonic()
-                    if len(raw) < 4:
+                    if len(raw) < 8:
                         break
                     if not got:
                         got, t0 = True, time.monotonic()
                         self.status(True, "")
-                    a = np.frombuffer(raw[:len(raw) // 4 * 4], np.float32)
-                    self.sink(a)
+                    a = np.frombuffer(raw[:len(raw) // 8 * 8], np.float32).reshape(-1, 2)
+                    self.sink(a.mean(axis=1), levels(a))
                     sent += len(a)
                     # Recordings arrive faster than real time: hold them to the clock.
                     ahead = sent / SR - (time.monotonic() - t0)
@@ -287,9 +343,9 @@ class Stream(Source):
                         done = False
                 self.kill()
                 if got and done and recorded[0] and not self.closed.is_set():
-                    self.status(False, "A gravação chegou ao fim.")
+                    self.status(False, tr("A gravação chegou ao fim."))
                     return
-                reason = "A stream terminou ou caiu." if got else "Não consegui abrir a stream."
+                reason = tr("A stream terminou ou caiu.") if got else tr("Não consegui abrir a stream.")
                 print("ffmpeg:", [x[:200] for x in errors], flush=True)
             except ValueError as e:
                 self.status(False, str(e))
@@ -298,7 +354,7 @@ class Stream(Source):
                 reason = str(e)
             except Exception as e:
                 print("stream:", repr(e), flush=True)
-                reason = "Não consegui abrir a stream."
+                reason = tr("Não consegui abrir a stream.")
             if not self.closed.is_set():
-                self.status(False, reason + " A tentar de novo.")
+                self.status(False, reason + " " + tr("A tentar de novo."))
                 self.closed.wait(3)

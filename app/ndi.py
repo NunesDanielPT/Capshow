@@ -4,6 +4,8 @@ from fractions import Fraction
 
 import numpy as np
 
+from i18n import tr
+
 
 class Ndi(threading.Thread):
     def __init__(self, name, status):
@@ -33,4 +35,4 @@ class Ndi(threading.Thread):
                     s.write_video(self.data)
         except Exception as e:
             print("ndi:", repr(e), flush=True)
-            self.status(False, "Não consegui iniciar o NDI.")
+            self.status(False, tr("Não consegui iniciar o NDI."))

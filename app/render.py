@@ -3,6 +3,7 @@ import functools
 import glob
 import io
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -41,6 +42,17 @@ def fonts():
                 if family and not family.startswith("."):
                     out.setdefault(family, {}).setdefault(variant or "Regular", (f, i))
     return out
+
+
+CYRILLIC = re.compile("[\u0400-\u04ff]")
+
+
+def font_for(s, text):
+    """The bundled font has no Cyrillic: use a Windows one for those languages."""
+    if s["font"] == OWN and CYRILLIC.search(text):
+        other = next((f for f in ("Segoe UI", "Arial", "DejaVu Sans") if f in fonts()), OWN)
+        return font(other, "Bold" if s["variant"] != "Regular" else "Regular", s["size"])
+    return font(s["font"], s["variant"], s["size"])
 
 
 @functools.lru_cache(32)
@@ -82,7 +94,7 @@ class Track:
         self.done, self.tail = (self.done + " " + text).strip(), ""
 
     def lines(self, s):
-        f = font(s["font"], s["variant"], s["size"])
+        f = font_for(s, self.done + self.tail)
         width = W * s["width"] / 100
         got = wrap(self.done + " " + self.tail, f, width)
         if len(got) > 12:
@@ -99,14 +111,15 @@ def draw(blocks, s):
     rows = [(line, color) for lines, color in blocks for line in lines]
     if not rows:
         return None
-    f = font(s["font"], s["variant"], s["size"])
+    faces = [font_for(s, t) for t, _ in rows]
+    f = faces[0]
     step = round(s["size"] * s["spacing"] / 100)
     asc, desc = f.getmetrics()
     pad = max(s["outline"] + 2, s["boxPad"] if s["box"] else 0,
               (s["shadowBlur"] * 2 + max(abs(s["shadowX"]), abs(s["shadowY"]))) if s["shadow"] else 0) + 4
     text_h = step * (len(rows) - 1) + asc + desc
     size = (W, text_h + 2 * pad)
-    widths = [f.getlength(t) for t, _ in rows]
+    widths = [g.getlength(t) for g, (t, _) in zip(faces, rows)]
     area = W * s["width"] / 100
     left = (W - area) / 2
 
@@ -119,9 +132,9 @@ def draw(blocks, s):
         # Outlines first, so one line never paints over its neighbour.
         if s["outline"]:
             for i, (t, c) in enumerate(rows):
-                d.text((x_of(widths[i]), pad + i * step), t, font=f, fill=fill_of(None), stroke_width=s["outline"], stroke_fill=fill_of(None))
+                d.text((x_of(widths[i]), pad + i * step), t, font=faces[i], fill=fill_of(None), stroke_width=s["outline"], stroke_fill=fill_of(None))
         for i, (t, c) in enumerate(rows):
-            d.text((x_of(widths[i]), pad + i * step), t, font=f, fill=fill_of(c))
+            d.text((x_of(widths[i]), pad + i * step), t, font=faces[i], fill=fill_of(c))
         return im
 
     out = Image.new("RGBA", size, (0, 0, 0, 0))

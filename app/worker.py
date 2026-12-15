@@ -16,6 +16,8 @@ import time
 
 import numpy as np
 
+from langs import TAG, route
+
 SR = 16000
 # Keep the protocol on a private handle: libraries may print to stdout.
 PROTO = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
@@ -142,20 +144,28 @@ class Translator(threading.Thread):
         while True:
             pid, text, src, dst = self.jobs.get()
             try:
-                if (src, dst) not in self.models:
-                    self.models[src, dst] = self.load(src, dst)
-                send(k="translation", id=pid, text=self.models[src, dst](text))
+                steps = route(src, dst)
+                if pid is None:
+                    # Languages that are no longer in use give their GPU memory back.
+                    for pair in [p for p in self.models if p not in steps and p not in (("pt", "en"), ("en", "pt"))]:
+                        del self.models[pair]
+                for pair in steps:
+                    if pair not in self.models:
+                        self.models[pair] = self.load(*pair)
+                    text = self.models[pair](text) if text else ""
+                if pid is not None:
+                    send(k="translation", id=pid, text=text, lang=dst)
             except Exception as e:
-                send(k="warn", text=f"A tradução falhou: {type(e).__name__}")
+                send(k="warn", text="A tradução falhou. Vê se a língua está descarregada nas Definições.")
                 print("translation:", repr(e), file=sys.stderr, flush=True)
 
 
 def load_marian(src, dst):
     import torch
     from transformers import AutoTokenizer, MarianMTModel
-    from models import TRANSLATE
+    from langs import MODELS
     from ptpt import european
-    repo, prefix = TRANSLATE[src, dst]
+    repo, prefix = MODELS[src, dst]
     cuda = torch.cuda.is_available()
     tok = AutoTokenizer.from_pretrained(repo)
     model = MarianMTModel.from_pretrained(repo, dtype=torch.float16 if cuda else torch.float32)
@@ -200,7 +210,6 @@ class Pieces:
 
 class Speech:
     LOOKAHEAD = {"rapido": 6, "fiavel": 13}  # 0.56 s and 1.12 s of audio after each word
-    LANG = {"pt": "pt-PT", "en": "en-US"}
     SOFT, HARD = int(os.environ.get("CAPSHOW_RENEW", 240)) * SR, 480 * SR  # decoder state grows, so renew it: at a pause, or at worst after 8 min
 
     def __init__(self, model=None, processor=None):
@@ -209,7 +218,7 @@ class Speech:
         cuda = torch.cuda.is_available()
         if model is None:
             from transformers import AutoModelForRNNT, AutoProcessor
-            from models import SPEECH
+            from langs import SPEECH
             processor = AutoProcessor.from_pretrained(SPEECH)
             model = AutoModelForRNNT.from_pretrained(SPEECH, dtype=torch.float16 if cuda else torch.float32)
         self.p, self.model = processor, model.to("cuda" if cuda else "cpu").eval()
@@ -218,7 +227,7 @@ class Speech:
 
     def _mel(self, audio, first, lang):
         x = self.p(audio, sampling_rate=SR, is_streaming=True, is_first_audio_chunk=first,
-                   language=self.LANG[lang], return_tensors="pt")
+                   language=TAG[lang], return_tensors="pt")
         return x.to(self.model.device, dtype=self.model.dtype)
 
     def session(self, feed, begin, lang, mode, seg, changed):
@@ -289,7 +298,7 @@ class FakeSpeech:
             "After": "Depois da pausa para o almoço, teremos uma conversa com os nossos convidados."}
 
     def session(self, feed, begin, lang, mode, seg, changed):
-        for word in self.TEXT[lang].split():
+        for word in self.TEXT.get(lang, self.TEXT["en"]).split():
             if not feed.wait(begin + SR * 3 // 10, changed):
                 return begin, True
             begin += SR * 3 // 10
@@ -304,13 +313,13 @@ class FakeSpeech:
 
 def main():
     fake = "--fake" in sys.argv
-    feed, cfg = Feed(), {"lang": "pt", "mode": "rapido", "translate": True, "terms": []}
+    feed, cfg = Feed(), {"lang": "pt", "target": "en", "mode": "rapido", "translate": True, "terms": []}
     ver, ready = [0], threading.Event()
     trans = Translator(FakeSpeech.load if fake else load_marian)
 
     def phrase(pid, text):
         if cfg["translate"]:
-            trans.jobs.put((pid, text, cfg["lang"], "en" if cfg["lang"] == "pt" else "pt"))
+            trans.jobs.put((pid, text, cfg["lang"], cfg["target"]))
     seg = Segmenter(phrase)
 
     def reader():
@@ -328,7 +337,8 @@ def main():
                 if any(m[x] != cfg[x] for x in ("lang", "mode")):
                     cfg["next"] = {x: m[x] for x in ("lang", "mode")}
                     ver[0] += 1
-                cfg["translate"] = m["translate"]
+                cfg["translate"], cfg["target"] = m["translate"], m["target"]
+                trans.jobs.put((None, "", m["lang"], m["target"]))  # load it before the first phrase
                 seg.set_terms(m["terms"])
             elif m["k"] == "start":
                 seg.next_id = m["id"]

@@ -17,7 +17,7 @@ from pathlib import Path
 import aiohttp
 
 APP, WORK = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "engine-bench/app"))
+sys.path.insert(0, str(APP / "app"))
 TEXT = {
     "pt": ("pt/pt_PT/tugão/medium/pt_PT-tugão-medium.onnx", [
         "Bom dia a todos e bem-vindos a este encontro.",
@@ -60,7 +60,7 @@ def speech():
 
 
 async def main():
-    env = dict(os.environ, CAPSHOW_DATA=str(WORK / "dados"), HF_HUB_OFFLINE="1", HF_HOME=str(APP / "modelos"), CAPSHOW_RENEW="8")
+    env = dict(os.environ, CAPSHOW_DATA=str(WORK / "dados"), HF_HUB_OFFLINE="1", HF_HOME=str(APP / "modelos"), CAPSHOW_RENEW="8", CAPSHOW_VERSION="0.1.0")
     server = subprocess.Popen([sys.executable, str(APP / "app/server.py")], env=env)
     files = http.server.ThreadingHTTPServer(("127.0.0.1", 9920), functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(WORK)))
     threading.Thread(target=files.serve_forever, daemon=True).start()
@@ -95,8 +95,52 @@ async def main():
             await cmd("web", on=True, ip="127.0.0.1")
             lists = await (await s.get(base + "/api/lists")).json()
             print("devices", lists["devices"], "fonts", len(lists["fonts"]))
+            cable_out = next((d["name"] for d in lists["outputs"] if "VB-Audio" in d["name"]), None)
+            cable_in = next((d["name"] for d in lists["devices"] if "VB-Audio" in d["name"]), None)
+            print("cable", cable_out, "->", cable_in)
+            for pack in ("es", "voz"):
+                await cmd("pack", do="install", id=pack)
+                await asyncio.sleep(2)
+                for _ in range(400):
+                    if st["pack"]["state"] in ("pronta", "falhou"):
+                        break
+                    await asyncio.sleep(1)
+                print("pack", pack, st["pack"]["state"], "| log:", *st["pack"]["log"][-4:], sep="\n   ")
+                bad += [f"pack {pack}"] * (st["pack"]["state"] != "pronta")
+            if cable_out and cable_in:
+                # Sound goes out to the cable and comes back as an input card.
+                await cmd("audio", kind="stream", url="http://127.0.0.1:9920/en.wav")
+                await cmd("listen", device=cable_out, on=True, volume=100)
+                heard = await asyncio.to_thread(record, cable_in, 5)
+                print("listening through", st["listen"], "peak", heard)
+                bad += ["listen"] * (heard < 0.02 or not st["listen"]["on"])
+                await cmd("gain", db=-60)
+                await asyncio.sleep(1)
+                bad += ["gain limit"] * (st["machine"]["audio"]["gain"] != -30)
+                await cmd("gain", db=0)
+                await cmd("listen", on=False)
+                await cmd("audio", kind="device", device=cable_in, channels=[0, 1])
+                await asyncio.sleep(3)
+                print("card input", st["source"])
+                bad += ["card input"] * (not st["source"]["ok"])
+                await cmd("voice", device=cable_out, volume=100, name="en-mulher", on=True)
+                for _ in range(90):
+                    await asyncio.sleep(1)
+                    if st["voice"]["state"] != "loading":
+                        break
+                print("voice", st["voice"])
+                bad += ["voice"] * (st["voice"]["state"] != "ready" or bool(st["voice"]["msg"]))
+            elif "--cable" in sys.argv:
+                bad.append("no virtual cable")
+            await cmd("update")
+            for _ in range(60):
+                await asyncio.sleep(1)
+                if st["update"]["state"] not in ("nova", "a descarregar"):
+                    break
+            print("update", st["update"])
+            bad += ["update"] * (st["update"]["state"] != "pronta")
             for lang, (_, lines) in TEXT.items():
-                await cmd("event", lang=lang)
+                await cmd("event", lang=lang, target="es" if lang == "pt" else "pt")
                 await cmd("audio", kind="stream", url=f"http://127.0.0.1:9920/{lang}.wav")
                 await asyncio.sleep(1)
                 st["lag"] = 0
@@ -108,12 +152,17 @@ async def main():
                     async for m in out:
                         pictures.append(len(m.data))
                 asyncio.create_task(watch())
+                spoken = asyncio.create_task(asyncio.to_thread(record, cable_in, 25)) if cable_in and lang == "en" else None
                 with wave.open(str(WORK / f"{lang}.wav")) as w:
                     length = w.getnframes() / w.getframerate()
                 await asyncio.sleep(length + 4)  # the recording must end, not start again
                 if lang == "pt":
                     ndi(bad)
                 await cmd("audio", kind="device")
+                if spoken:
+                    peak = await spoken
+                    print("spoken translation peak", peak, st["voice"])
+                    bad += ["no speech"] * (peak < 0.02)
                 await cmd("stop")
                 for _ in range(90):
                     await asyncio.sleep(1)
@@ -138,6 +187,21 @@ async def main():
         server.kill()
     print("problems:", bad)
     sys.exit(bool(bad))
+
+
+def record(name, seconds):
+    """Loudest sample heard on an input card."""
+    import audio
+    import numpy as np
+    top = [0.0]
+
+    def make(i, c, r):
+        import sounddevice as sd
+        return sd.InputStream(device=i, channels=c, samplerate=r, dtype="float32", callback=lambda d, n, t, f: top.__setitem__(0, max(top[0], float(np.abs(d).max()))))
+    s, _, _ = audio.open_card(name, "input", make)
+    time.sleep(seconds)
+    s.close()
+    return round(top[0], 3)
 
 
 def ndi(bad):

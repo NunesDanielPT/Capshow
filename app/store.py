@@ -8,11 +8,13 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from i18n import tr
 from render import STYLE
 
 DATA = Path(os.environ.get("CAPSHOW_DATA") or Path(__file__).resolve().parent.parent / "dados")
 SESSIONS = DATA / "transcricoes"
-MACHINE = dict(audio=dict(kind="device", device="", channels=[0], url=""),
+MACHINE = dict(audio=dict(kind="device", device="", channels=[0], url="", gain=0), ui="",
+               voice=dict(on=False, device="", volume=80, name="pt-homem"),
                listen=dict(device="", volume=70),
                ndi=dict(on=False, name="CAPSHOW", content="original"),
                web=dict(on=False, ip="0.0.0.0", port=8711),
@@ -20,7 +22,7 @@ MACHINE = dict(audio=dict(kind="device", device="", channels=[0], url=""),
 
 
 def new_event(name):
-    return dict(id=str(time.time_ns()), name=name, lang="pt", translate=True, mode="rapido", clearAfter=6,
+    return dict(id=str(time.time_ns()), name=name, lang="pt", target="en", translate=True, mode="rapido", clearAfter=6,
                 terms=[], style=dict(STYLE))
 
 
@@ -42,6 +44,8 @@ class Settings:
             for k, v in new_event("").items():
                 e.setdefault(k, v)
             e["style"] = {**STYLE, **e["style"]}
+            if e["target"] == e["lang"]:  # events from before 0.3 only had pt and en
+                e["target"] = "pt" if e["lang"] == "en" else "en"
         if not any(e["id"] == self.machine["event"] for e in self.events):
             self.machine["event"] = self.events[0]["id"]
 
@@ -94,7 +98,7 @@ def load(sid):
         elif "text" in r:
             rows[r["id"]] = r
         elif r.get("id") in rows:
-            rows[r["id"]]["tr"] = r["tr"]
+            rows[r["id"]].update(tr=r["tr"], to=r.get("to", ""))
     return head, list(rows.values())
 
 
@@ -144,13 +148,13 @@ def export(sid, kind):
     if kind == "csv":
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";", lineterminator="\r\n")
-        w.writerow(["Hora", "Início (s)", "Fim (s)", "Língua", "Original", "Tradução"])
+        w.writerow([tr(x) for x in ("Hora", "Início (s)", "Fim (s)", "Língua", "Original", "Traduzido para", "Tradução")])
 
         def cell(t):  # spoken text must never run as a formula in Excel
             return "'" + t if t[:1] in "=+-@" else t
         for r in rows:
             w.writerow([r["hora"], f"{r['t0']:.1f}".replace(".", ","), f"{r['t1']:.1f}".replace(".", ","),
-                        r["lang"], cell(r["text"]), cell(r.get("tr", ""))])
+                        r["lang"], cell(r["text"]), r.get("to", ""), cell(r.get("tr", ""))])
         return f"{sid}.csv", buf.getvalue().encode("utf-8-sig")
     if kind == "txt":
         out = [head.get("event", ""), head.get("start", "")[:19].replace("T", " "), ""]

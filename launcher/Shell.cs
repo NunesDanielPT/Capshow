@@ -86,8 +86,21 @@ class MainForm : Form
     Process server, setup;
     Form hdmi;
     string port;
-    bool live;
+    bool live, updating;
     public int ExitCode;
+
+    // The interface language is kept by the app; before its first run, follow Windows.
+    string L(string pt, string en)
+    {
+        try
+        {
+            var t = File.ReadAllText(Path.Combine(Data, "definicoes.json"));
+            if (t.Contains("\"ui\": \"en\"")) return en;
+            if (t.Contains("\"ui\": \"pt\"")) return pt;
+        }
+        catch (IOException) { }
+        return System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "pt" ? pt : en;
+    }
 
     string Data { get { return Path.Combine(root, "dados"); } }
     string Version { get { return Assembly.GetExecutingAssembly().GetName().Version.ToString(3); } }
@@ -118,7 +131,7 @@ class MainForm : Form
         }
         catch (WebView2RuntimeNotFoundException)
         {
-            MessageBox.Show(this, "Falta o componente WebView2 da Microsoft, que faz parte do Windows 11.\n\nInstala-o a partir de microsoft.com/edge/webview2 e abre o CAPSHOW outra vez.", "CAPSHOW");
+            MessageBox.Show(this, L("Falta o componente WebView2 da Microsoft, que faz parte do Windows 11.\n\nInstala-o a partir de microsoft.com/edge/webview2 e abre o CAPSHOW outra vez.", "Microsoft's WebView2 component, part of Windows 11, is missing.\n\nInstall it from microsoft.com/edge/webview2 and open CAPSHOW again."), "CAPSHOW");
             Finish(2);
             return;
         }
@@ -162,6 +175,7 @@ class MainForm : Form
         try { File.Delete(file); } catch (IOException) { }
         var info = Info(Path.Combine(root, ".venv", "Scripts", "pythonw.exe"), "app\\server.py");
         info.EnvironmentVariables["CAPSHOW_LOG"] = "1";
+        info.EnvironmentVariables["CAPSHOW_VERSION"] = Version;
         // Events often have no internet: the models are already here, so never ask for them online.
         info.EnvironmentVariables["HF_HUB_OFFLINE"] = "1";
         server = Process.Start(info);
@@ -177,7 +191,7 @@ class MainForm : Form
         }
         if (string.IsNullOrEmpty(port))
         {
-            MessageBox.Show(this, "O CAPSHOW não conseguiu arrancar. Vê o ficheiro dados\\app.log na pasta da app.", "CAPSHOW");
+            MessageBox.Show(this, L("O CAPSHOW não conseguiu arrancar. Vê o ficheiro dados\\app.log na pasta da app.", "CAPSHOW could not start. See dados\\app.log in the app folder."), "CAPSHOW");
             Finish(3);
             return;
         }
@@ -226,14 +240,30 @@ class MainForm : Form
         }
         else if (m[0] == "folder") Process.Start("explorer.exe", "\"" + Path.Combine(Data, "transcricoes") + "\"");
         else if (m[0] == "check") Post(Check());
+        else if (m[0] == "open")
+        {
+            // Only the author's own pages: the interface never needs any other.
+            if (m[1].StartsWith("https://github.com/NunesDanielPT", StringComparison.Ordinal)) Process.Start(m[1]);
+        }
+        else if (m[0] == "update") Update(m[1]);
         else if (m[0] == "setup") RunSetup();
+    }
+
+    // The server has already downloaded and checked the installer.
+    void Update(string name)
+    {
+        var file = Path.Combine(root, "ferramentas", "atualizacao", Path.GetFileName(name));
+        if (live || !System.Text.RegularExpressions.Regex.IsMatch(name, @"^CAPSHOW-Setup-[\d.]+\.exe$") || !File.Exists(file)) return;
+        Process.Start(new ProcessStartInfo(file, "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1") { UseShellExecute = true });
+        updating = true;
+        Close();
     }
 
     void SendMonitors()
     {
-        var all = Screen.AllScreens.Select((s, i) => "{\"id\":" + Js(s.DeviceName) + ",\"label\":" +
-            Js("Ecrã " + (i + 1) + ", " + s.Bounds.Width + " × " + s.Bounds.Height) + ",\"primary\":" + (s.Primary ? "true" : "false") + "}");
-        Post("{\"monitors\":[" + string.Join(",", all) + "],\"hdmi\":" + (hdmi != null ? "true" : "false") + ",\"version\":" + Js(Version) + "}");
+        var all = Screen.AllScreens.Select((s, i) => "{\"id\":" + Js(s.DeviceName) + ",\"number\":" + (i + 1) + ",\"size\":" +
+            Js(s.Bounds.Width + " × " + s.Bounds.Height) + ",\"primary\":" + (s.Primary ? "true" : "false") + "}");
+        Post("{\"monitors\":[" + string.Join(",", all) + "],\"hdmi\":" + (hdmi != null ? "true" : "false") + "}");
     }
 
     async void ShowHdmi(string device, string content, string key)
@@ -310,10 +340,10 @@ class MainForm : Form
 
     void OnClosingAsk(object sender, FormClosingEventArgs e)
     {
-        if (e.CloseReason == CloseReason.UserClosing && report == null)
+        if (e.CloseReason == CloseReason.UserClosing && report == null && !updating)
         {
-            string q = live ? "Estás ao vivo. Se fechares, as legendas saem do ar. Fechar mesmo?"
-                : setup != null ? "A preparação ainda não acabou. Podes fechar e continuar depois. Fechar?" : null;
+            string q = live ? L("Estás ao vivo. Se fechares, as legendas saem do ar. Fechar mesmo?", "You are live. If you close, the captions go off air. Close anyway?")
+                : setup != null ? L("A preparação ainda não acabou. Podes fechar e continuar depois. Fechar?", "The setup has not finished. You can close and continue later. Close?") : null;
             if (q != null && MessageBox.Show(this, q, "CAPSHOW", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {
                 e.Cancel = true;
@@ -333,7 +363,7 @@ class MainForm : Form
         for (int i = 0; i < 60 && got == "null"; i++)
         {
             await Task.Delay(1000);
-            got = await view.CoreWebView2.ExecuteScriptAsync("typeof S !== 'undefined' && S && monitors.length ? {engine: S.engine.state, state: S.state, monitors: monitors.length, version, fonts: Object.keys(lists.fonts).length, devices: lists.devices.length} : null");
+            got = await view.CoreWebView2.ExecuteScriptAsync("typeof S !== 'undefined' && S && monitors.length ? {engine: S.engine.state, state: S.state, monitors: monitors.length, version: S.version, update: S.update.state, fonts: Object.keys(lists.fonts).length, devices: lists.devices.length} : null");
         }
         ShowHdmi(Screen.PrimaryScreen.DeviceName, "original", "00B140");
         await Task.Delay(5000);

@@ -14,14 +14,23 @@ import numpy as np
 from aiohttp import WSMsgType, web
 
 import audio
+import i18n
+import langs
 import render
 import store
+from i18n import tr
 
 HERE = Path(__file__).resolve().parent
 FAKE = bool(os.environ.get("CAPSHOW_FAKE"))
 CONTENTS = ("original", "traducao", "ambos")
-SAMPLE = {"pt": ("É assim que as legendas vão aparecer no ecrã durante o evento.", "This is how the captions will look on screen during the event."),
-          "en": ("This is how the captions will look on screen during the event.", "É assim que as legendas vão aparecer no ecrã durante o evento.")}
+SAMPLE = dict(pt="É assim que as legendas vão aparecer no ecrã durante o evento.", en="This is how the captions will look on screen during the event.",
+              es="Así se verán los subtítulos en la pantalla durante el evento.", fr="Voici comment les sous-titres apparaîtront à l'écran pendant l'événement.",
+              de="So werden die Untertitel während der Veranstaltung auf dem Bildschirm aussehen.", it="Ecco come appariranno i sottotitoli sullo schermo durante l'evento.",
+              nl="Zo zien de ondertitels eruit op het scherm tijdens het evenement.", pl="Tak będą wyglądać napisy na ekranie podczas wydarzenia.",
+              ro="Așa vor arăta subtitrările pe ecran în timpul evenimentului.", sv="Så här kommer undertexterna att se ut på skärmen under evenemanget.",
+              uk="Ось так виглядатимуть субтитри на екрані під час заходу.", ru="Так будут выглядеть субтитры на экране во время мероприятия.")
+REPO = "NunesDanielPT/Capshow"
+VERSION = os.environ.get("CAPSHOW_VERSION", "")
 
 
 class Locked(Exception):
@@ -45,7 +54,7 @@ class App:
         self.hidden, self.lag, self.warn = False, None, ""
         self.src, self.src_key, self.src_ok, self.src_msg = None, None, False, ""
         self.ndi, self.ndi_msg, self.web, self.web_msg = None, "", None, ""
-        self.peak, self.rms, self.quiet_since = 0.0, 0.0, time.monotonic()
+        self.quiet_since = time.monotonic()
         self.orig, self.trans, self.changed = render.Track(), render.Track(), 0.0
         self.ui, self.outs = set(), {}
         self.drawn, self.sent = {}, {}
@@ -53,6 +62,13 @@ class App:
         self.script, self.rows, self.next_id, self.live_since = None, [], 1, None
         self.proc, self.test_stream, self.pending = None, False, []
         self.ear, self.ear_msg = None, ""
+        self.lv = [[0.0, 0.0], [0.0, 0.0]]
+        self.channels = 1
+        i18n.current[0] = self.set.machine["ui"] or "pt"
+        self.pack = dict(id="", state="", log=[], pct=None)
+        self.pack_proc = None
+        self.mouth, self.mouth_proc, self.mouth_state, self.mouth_msg, self.speaking = None, None, "off", "", 0
+        self.update = dict(state="", latest="", pct=0, path="", text="")
 
     # ---------- engine ----------
     async def engine_loop(self):
@@ -75,7 +91,7 @@ class App:
             self.proc, text = None, self.engine["text"]
             fails = fails + 1 if time.monotonic() - began < 60 else 1
             self.engine = dict(state="error" if fails >= 3 else "loading", gpu="", vram=None,
-                               text=text or "O motor parou. A reiniciar.")
+                               text=text or tr("O motor parou. A reiniciar."))
             if self.state == "a terminar":
                 self.finish()
             self.push_state()
@@ -93,7 +109,7 @@ class App:
 
     def config_engine(self):
         e = self.set.event
-        self.control(k="config", lang=e["lang"], mode=e["mode"], translate=e["translate"], terms=e["terms"])
+        self.control(k="config", lang=e["lang"], target=e["target"], mode=e["mode"], translate=e["translate"], terms=e["terms"])
 
     def on_engine(self, m):
         k = m["k"]
@@ -107,7 +123,7 @@ class App:
         elif k == "lag":
             self.lag = m["s"]
         elif k == "warn":
-            self.warn = m["text"]
+            self.warn = tr(m["text"])
             self.push_state()
         elif k == "live" and self.script:
             self.orig.set_tail(m["text"])
@@ -125,8 +141,9 @@ class App:
         elif k == "translation" and self.script:
             row = next((r for r in reversed(self.rows) if r["id"] == m["id"]), None)
             if row:
-                row["tr"] = m["text"]
-                self.script.write(dict(id=m["id"], tr=m["text"]))
+                row["tr"], row["to"] = m["text"], m["lang"]
+                self.script.write(dict(id=m["id"], tr=m["text"], to=m["lang"]))
+                self.speak(m["id"], m["text"], m["lang"])
                 self.pending += m["text"].split()
                 self.tell(dict(t="phrase", row=row))
         elif k == "stopped" and self.state == "a terminar":
@@ -137,10 +154,10 @@ class App:
         if self.state != "parado":
             return
         if self.engine["state"] != "ready":
-            raise ValueError("O motor ainda não está pronto.")
+            raise ValueError(tr("O motor ainda não está pronto."))
         a = self.set.machine["audio"]
         if not (a["url"] if a["kind"] == "stream" else a["device"]):
-            raise ValueError("Escolhe primeiro a entrada de áudio nas Definições.")
+            raise ValueError(tr("Escolhe primeiro a entrada de áudio nas Definições."))
         self.script = store.Transcript(self.set.event["name"], self.set.event["lang"])
         self.rows, self.next_id, self.offset, self.warn = [], 1, 0.0, ""
         self.live_t0, self.live_since, self.state = time.monotonic(), time.time(), "ao vivo"
@@ -193,13 +210,14 @@ class App:
         if self.src:
             self.src.close()
         self.src, self.src_key, self.src_ok, self.src_msg = None, key, False, ""
-        self.peak = self.rms = 0.0
+        self.lv = [[0.0, 0.0], [0.0, 0.0]]
+        self.channels = 1
         if key:
             loop, token = asyncio.get_running_loop(), object()
             self.token = token
 
-            def sink(x):
-                loop.call_soon_threadsafe(lambda: self.on_audio(x) if self.token is token else None)
+            def sink(x, lv):
+                loop.call_soon_threadsafe(lambda: self.on_audio(x, lv) if self.token is token else None)
 
             def status(ok, msg):
                 loop.call_soon_threadsafe(lambda: self.on_source(ok, msg) if self.token is token else None)
@@ -228,17 +246,201 @@ class App:
                     self.push_state()
             loop.call_soon_threadsafe(do)
         s = self.set.machine["listen"]
-        self.ear = audio.Listener(s["device"], s["volume"], status)
+        self.ear = audio.Speaker(s["device"], s["volume"], status)
 
-    def on_audio(self, x):
+    def on_audio(self, x, lv):
+        # The input volume acts before everything: meters, listening and engine.
+        gain = 10 ** (self.set.machine["audio"]["gain"] / 20)
+        if gain != 1:
+            x = np.clip(x * gain, -1, 1)
+        if lv:
+            self.channels = len(lv)
+        for have, (peak, rms) in zip(self.lv, lv):
+            have[0], have[1] = max(have[0], peak * gain), max(have[1], rms * gain)
+            if peak * gain > 0.003:
+                self.quiet_since = time.monotonic()
         if self.ear:
             self.ear.push(x)
-        self.peak = max(self.peak, float(np.abs(x).max()) if len(x) else 0)
-        self.rms = max(self.rms, float(np.sqrt(np.mean(x ** 2))) if len(x) else 0)
-        if self.peak > 0.003:
-            self.quiet_since = time.monotonic()
         if self.state == "ao vivo":
             self.to_engine(b"A", x.astype(np.float32).tobytes())
+
+    # ---------- spoken translation ----------
+    def apply_voice(self, restart=False):
+        v = self.set.machine["voice"]
+        if self.mouth_proc and (restart or not v["on"]):
+            self.mouth_proc.kill()
+            self.mouth_proc = None
+        if self.mouth and (restart or not v["on"]):
+            self.mouth.close()
+            self.mouth = None
+        self.speaking = 0
+        if not v["on"]:
+            self.mouth_state, self.mouth_msg = "off", ""
+            return
+        if not langs.voice_ready() and not FAKE:
+            v["on"] = False
+            self.mouth_state, self.mouth_msg = "off", ""
+            raise ValueError(tr("Descarrega primeiro a voz em Definições, Voz."))
+        loop = asyncio.get_running_loop()
+        if not self.mouth:
+            token = self.mouth_token = object()
+
+            def status(ok, msg):
+                def do():
+                    if self.mouth_token is token:
+                        self.mouth_msg = "" if ok else msg
+                        if not ok:
+                            self.mouth = None
+                        self.push_state()
+                loop.call_soon_threadsafe(do)
+            self.mouth = audio.Speaker(v["device"], v["volume"], status, rate=24000, live=False)
+        if not self.mouth_proc:
+            self.mouth_state = "loading"
+            loop.create_task(self.voice_loop(v["name"]))
+
+    async def voice_loop(self, name):
+        with open(store.DATA / "voz.log", "ab") as log:
+            p = self.mouth_proc = await asyncio.create_subprocess_exec(
+                sys.executable, str(HERE / "voice.py"), name, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, creationflags=audio.NO_WINDOW)
+        try:
+            while True:
+                kind, n = struct.unpack("<cI", await p.stdout.readexactly(5))
+                body = await p.stdout.readexactly(n)
+                if self.mouth_proc is not p:
+                    return
+                if kind == b"A":
+                    if self.mouth:
+                        self.mouth.push(np.frombuffer(body, np.float32))
+                    continue
+                m = json.loads(body)
+                if m["k"] == "ready":
+                    self.mouth_state = "ready"
+                elif m["k"] == "done":
+                    self.speaking = max(0, self.speaking - 1)
+                self.push_state()
+        except asyncio.IncompleteReadError:
+            if self.mouth_proc is p:
+                self.mouth_proc, self.mouth_state, self.mouth_msg = None, "error", tr("A voz parou. Desliga e volta a ligar.")
+                self.push_state()
+
+    def speak(self, pid, text, lang):
+        if self.mouth_state != "ready" or not self.mouth or not text:
+            return
+        if lang not in langs.SPOKEN:
+            self.mouth_msg = tr("Ainda não há voz para esta língua.")
+            return self.push_state()
+        # Speech takes longer than captions. Hurry a little when behind, and skip rather than drift away.
+        behind = self.mouth.left() + 4 * self.speaking
+        if behind > 25:
+            self.mouth_msg = tr("A voz ficou para trás e saltou uma frase.")
+            return self.push_state()
+        self.mouth_msg = ""
+        self.speaking += 1
+        self.mouth_proc.stdin.write(json.dumps(dict(id=pid, text=text, lang=lang, speed=1.3 if behind > 12 else 1.15 if behind > 6 else 1)).encode() + b"\n")
+
+    # ---------- extra languages and voice: downloads ----------
+    async def run_pack(self, action, pack):
+        if self.pack_proc:
+            raise ValueError(tr("Já há uma transferência a decorrer."))
+        self.pack = dict(id=pack, state="a descarregar" if action == "install" else "a apagar", log=[], pct=None)
+        env = {k: v for k, v in os.environ.items() if k != "HF_HUB_OFFLINE"}
+        env.update(HF_HUB_DISABLE_PROGRESS_BARS="1", PYTHONIOENCODING="utf-8")
+        python = re.sub(r"pythonw(\.exe)$", r"python\1", sys.executable, flags=re.I)
+        p = self.pack_proc = await asyncio.create_subprocess_exec(
+            python, "-u", str(HERE / "models.py"), action, pack, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env=env, creationflags=audio.NO_WINDOW, limit=1 << 20)
+        self.push_state()
+
+        async def follow():
+            good = False
+            async for raw in p.stdout:
+                line = raw.decode("utf-8", "replace").rstrip()[:300]
+                if line == "@@ok":
+                    good = True
+                    continue
+                if not line or line.startswith("@@"):
+                    continue
+                pct = re.search(r"\((\d+)%\)$", line)
+                log = self.pack["log"]
+                if pct:
+                    self.pack["pct"] = int(pct[1])
+                # A progress line replaces the previous one of the same file.
+                if pct and log and log[-1].split(":")[0] == line.split(":")[0] and log[-1].endswith("%)"):
+                    log[-1] = line
+                else:
+                    log.append(line)
+                    del log[:-200]
+                self.tell(dict(t="pack", pack=self.pack))
+            await p.wait()
+            stopped = self.pack["state"] == "cancelada"
+            self.pack.update(state="pronta" if good and action == "install" else "apagada" if good else "cancelada" if stopped else "falhou", pct=None)
+            self.pack_proc = None
+            e = self.set.event
+            for k, d in (("lang", "pt"), ("target", "en")):
+                if e[k] not in langs.installed():
+                    e[k] = d
+            if e["lang"] == e["target"]:
+                e["lang"], e["target"] = "pt", "en"
+            self.config_engine()
+            self.push_state()
+        asyncio.create_task(follow())
+
+    # ---------- updates from GitHub ----------
+    async def update_loop(self):
+        while True:
+            await self.check_update()
+            await asyncio.sleep(6 * 3600)
+
+    async def check_update(self):
+        if self.update["state"] in ("a descarregar", "pronta"):
+            return
+        import aiohttp
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
+                async with s.get(f"https://api.github.com/repos/{REPO}/releases/latest", headers={"User-Agent": "CAPSHOW"}) as r:
+                    r.raise_for_status()
+                    d = await r.json()
+            latest = d["tag_name"].lstrip("v")
+            number = lambda v: [int(x) for x in re.findall(r"\d+", v)]
+            asset = next((x for x in d["assets"] if re.fullmatch(r"CAPSHOW-Setup-[\d.]+\.exe", x["name"])), None)
+            newer = bool(VERSION and asset and number(latest) > number(VERSION))
+            self.asset = asset
+            self.update.update(state="nova" if newer else "atual", latest=latest, text="")
+        except Exception as e:
+            print("update check:", repr(e), flush=True)
+            self.update.update(state="sem ligação", text="")
+        self.push_state()
+
+    async def get_update(self):
+        import aiohttp
+        import hashlib
+        a, folder = self.asset, HERE.parent / "ferramentas" / "atualizacao"
+        if not a["browser_download_url"].startswith(f"https://github.com/{REPO}/releases/download/"):
+            raise ValueError(tr("A atualização falhou. Tenta de novo mais tarde."))
+        self.update.update(state="a descarregar", pct=0, text="")
+        self.push_state()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            target, digest, have = folder / a["name"], hashlib.sha256(), 0
+            async with aiohttp.ClientSession() as s:
+                async with s.get(a["browser_download_url"], headers={"User-Agent": "CAPSHOW"}) as r:
+                    r.raise_for_status()
+                    with open(target, "wb") as f:
+                        async for chunk in r.content.iter_chunked(1 << 18):
+                            f.write(chunk)
+                            digest.update(chunk)
+                            have += len(chunk)
+                            self.update["pct"] = int(100 * have / a["size"])
+                            self.tell(dict(t="update", update=self.update))
+            want = a.get("digest") or ""
+            if have != a["size"] or (want.startswith("sha256:") and want[7:] != digest.hexdigest()):
+                target.unlink()
+                raise RuntimeError("wrong file")
+            self.update.update(state="pronta", path=a["name"])
+        except Exception as e:
+            print("update:", repr(e), flush=True)
+            self.update.update(state="nova", text=tr("A atualização falhou. Tenta de novo mais tarde."))
+        self.push_state()
 
     async def translation_loop(self):
         """A translation arrives whole. Roll it in at reading pace, or its first lines would be lost."""
@@ -255,8 +457,8 @@ class App:
         while True:
             await asyncio.sleep(0.08)
             if self.ui:
-                self.tell(dict(t="meter", peak=round(self.peak, 4), rms=round(self.rms, 4), lag=self.lag))
-            self.peak = self.rms = 0.0
+                self.tell(dict(t="meter", lv=[[round(v, 4) for v in c] for c in self.lv[:self.channels]], lag=self.lag))
+            self.lv = [[0.0, 0.0], [0.0, 0.0]]
             silent = bool(self.src_ok and time.monotonic() - self.quiet_since > 8)
             if silent != was:
                 was = self.silent = silent
@@ -277,7 +479,8 @@ class App:
         return out
 
     def sample(self, content):
-        style, pair = self.set.event["style"], SAMPLE[self.set.event["lang"]]
+        e = self.set.event
+        style, pair = e["style"], (SAMPLE[e["lang"]], SAMPLE[e["target"]])
         tracks = (render.Track(), render.Track())
         for t, text in zip(tracks, pair):
             t.commit(text)
@@ -359,7 +562,7 @@ class App:
                 self.web = runner
             except OSError:
                 await runner.cleanup()
-                self.web_msg = f"O endereço {w['ip']}:{w['port']} não está disponível."
+                self.web_msg = tr("O endereço {address} não está disponível.", address=f"{w['ip']}:{w['port']}")
 
     async def h_out(self, r):
         if r.match_info.get("content", "original") not in CONTENTS:
@@ -403,7 +606,9 @@ class App:
         return dict(t="state", state=self.state, since=self.live_since, hidden=self.hidden, engine=self.engine, warn=self.warn,
                     machine=self.set.machine, event=self.set.event, events=[dict(id=e["id"], name=e["name"]) for e in self.set.events],
                     source=dict(ok=self.src_ok, msg=self.src_msg, silent=self.silent, testing=self.test_stream),
-                    listen=dict(on=bool(self.ear), msg=self.ear_msg), ndi=dict(msg=self.ndi_msg), web=dict(msg=self.web_msg, viewers=self.viewers, ok=bool(self.web)))
+                    listen=dict(on=bool(self.ear), msg=self.ear_msg), version=VERSION, update=self.update, pack=self.pack,
+                    voice=dict(state=self.mouth_state, msg=self.mouth_msg, ready=langs.voice_ready() or FAKE, speaks=list(langs.SPOKEN)),
+                    langs=dict(installed=langs.installed() if not FAKE else list(langs.TAG), all=list(langs.TAG)), ndi=dict(msg=self.ndi_msg), web=dict(msg=self.web_msg, viewers=self.viewers, ok=bool(self.web)))
 
     def tell(self, msg):
         data = json.dumps(msg, ensure_ascii=False)
@@ -429,7 +634,7 @@ class App:
             self.warn = ""
         elif c == "audio":
             if live:
-                raise Locked("O áudio está bloqueado enquanto estás ao vivo.")
+                raise Locked(tr("O áudio está bloqueado enquanto estás ao vivo."))
             a = dict(M["audio"])
             if m.get("kind") in ("device", "stream"):
                 a["kind"] = m["kind"]
@@ -442,6 +647,45 @@ class App:
             M["audio"] = a
             self.test_stream = bool(m.get("test", False)) if a["kind"] == "stream" else False
             self.source()
+        elif c == "gain":
+            M["audio"]["gain"] = max(-30, min(30, round(float(m["db"]), 1)))
+        elif c == "ui":
+            M["ui"] = i18n.current[0] = "en" if m["lang"] == "en" else "pt"
+        elif c == "voice":
+            v = M["voice"]
+            if "volume" in m:
+                v["volume"] = max(0, min(100, int(m["volume"])))
+                if self.mouth:
+                    self.mouth.volume = v["volume"]
+            again = "device" in m or "name" in m
+            if "device" in m:
+                v["device"] = str(m["device"])
+            if m.get("name") in ("pt-homem", "en-mulher"):
+                v["name"] = m["name"]
+            if "on" in m or again:
+                v["on"] = bool(m.get("on", v["on"]))
+                self.apply_voice(again)
+        elif c == "pack":
+            if live:
+                raise Locked(tr("As transferências só se fazem fora do direto."))
+            if m["id"] not in langs.EXTRA + ["voz"]:
+                raise ValueError(tr("Comando desconhecido"))
+            if m["do"] == "cancel":
+                if self.pack_proc:
+                    self.pack["state"] = "cancelada"
+                    self.pack_proc.kill()
+            elif m["do"] in ("install", "remove"):
+                if m["id"] == "voz" and M["voice"]["on"]:
+                    M["voice"]["on"] = False
+                    self.apply_voice()
+                await self.run_pack(m["do"], m["id"])
+        elif c == "update":
+            if live:
+                raise Locked(tr("As transferências só se fazem fora do direto."))
+            if m.get("check"):
+                asyncio.create_task(self.check_update())
+            elif self.update["state"] == "nova":
+                asyncio.create_task(self.get_update())
         elif c == "listen":
             s, on = M["listen"], bool(m.get("on", self.ear))
             if "volume" in m:
@@ -467,7 +711,7 @@ class App:
             w = M["web"]
             port = int(m.get("port", w["port"]))
             if not 1024 <= port <= 65535 or port == self.port:
-                raise ValueError("Escolhe uma porta entre 1024 e 65535, diferente da porta da app.")
+                raise ValueError(tr("Escolhe uma porta entre 1024 e 65535, diferente da porta da app."))
             w.update(on=bool(m.get("on", w["on"])), port=port)
             if m.get("ip") in ["0.0.0.0"] + addresses():
                 w["ip"] = m["ip"]
@@ -483,11 +727,19 @@ class App:
             e = self.set.event
             if "mode" in m and m["mode"] != e["mode"]:
                 if live:
-                    raise Locked("O atraso só se muda fora do direto.")
+                    raise Locked(tr("O atraso só se muda fora do direto."))
                 if m["mode"] in ("rapido", "fiavel"):
                     e["mode"] = m["mode"]
-            if m.get("lang") in ("pt", "en") and m["lang"] != e["lang"]:
+            have, was = langs.installed() if not FAKE else list(langs.TAG), (e["lang"], e["target"])
+            if m.get("lang") in have:
+                if m["lang"] == e["target"]:
+                    e["target"] = e["lang"]
                 e["lang"] = m["lang"]
+            if m.get("target") in have:
+                if m["target"] == e["lang"]:
+                    e["lang"] = e["target"]
+                e["target"] = m["target"]
+            if (e["lang"], e["target"]) != was:
                 self.clear()
             if "translate" in m:
                 e["translate"] = bool(m["translate"])
@@ -502,11 +754,11 @@ class App:
             self.style(m["style"])
         elif c in ("new", "open", "delete"):
             if live:
-                raise Locked("Não podes mudar de evento enquanto estás ao vivo.")
+                raise Locked(tr("Não podes mudar de evento enquanto estás ao vivo."))
             if c == "new":
                 e = store.new_event(str(m["name"]).strip()[:80] or "Evento")
                 if m.get("copy"):
-                    e.update({k: json.loads(json.dumps(self.set.event[k])) for k in ("lang", "translate", "mode", "clearAfter", "terms", "style")})
+                    e.update({k: json.loads(json.dumps(self.set.event[k])) for k in ("lang", "target", "translate", "mode", "clearAfter", "terms", "style")})
                 self.set.events.append(e)
                 M["event"] = e["id"]
             elif c == "open" and any(e["id"] == m["id"] for e in self.set.events):
@@ -517,7 +769,7 @@ class App:
             self.clear()
             self.config_engine()
         else:
-            raise ValueError("Comando desconhecido")
+            raise ValueError(tr("Comando desconhecido"))
         self.dirty.set()
         self.set.save()
         self.push_state()
@@ -565,7 +817,7 @@ class App:
                     q.put_nowait(json.dumps(self.snapshot(), ensure_ascii=False))
                 except Exception as e:
                     print("command:", repr(e), flush=True)
-                    q.put_nowait(json.dumps(dict(t="error", text="Não consegui fazer essa alteração."), ensure_ascii=False))
+                    q.put_nowait(json.dumps(dict(t="error", text=tr("Não consegui fazer essa alteração.")), ensure_ascii=False))
         finally:
             task.cancel()
             self.ui.discard(q)
@@ -588,6 +840,9 @@ class App:
             self.listen(heard)
         fonts = await asyncio.to_thread(render.fonts)
         return web.json_response(dict(devices=devs, outputs=outs, ips=addresses(), fonts={k: list(v) for k, v in sorted(fonts.items(), key=lambda x: (x[0] != render.OWN, x[0].lower()))}))
+
+    async def h_ui(self, r):
+        return web.json_response(dict(ui=self.set.machine["ui"]))
 
     async def h_disk(self, r):
         def size():
@@ -648,12 +903,20 @@ class App:
         a.add_routes([web.get("/", lambda r: web.FileResponse(HERE / "ui/index.html")), web.get("/ws", self.h_ws),
                       web.get("/legendas/{content}", self.h_out), web.get("/ws/out/{channel}", self.h_out_ws),
                       web.get("/api/lists", self.h_lists), web.get("/api/sessions", self.h_sessions), web.get("/api/disk", self.h_disk),
+                      web.get("/api/ui", self.h_ui),
                       web.get("/api/sessions/{id}", self.h_session), web.get("/api/export/{id}/{kind}", self.h_export),
                       web.static("/ui", HERE / "ui")])
         return a
 
 
+def quiet_loop(loop, context):
+    # Windows reports every closed browser tab as an error here. It is not one.
+    if not isinstance(context.get("exception"), (ConnectionResetError, ConnectionAbortedError)):
+        loop.default_exception_handler(context)
+
+
 async def main():
+    asyncio.get_running_loop().set_exception_handler(quiet_loop)
     port = next(p for p in range(int(os.environ.get("CAPSHOW_PORT", 8710)), 8800) if p != 8711 and free(p))
     app = App(port)
     runner = web.AppRunner(app.build(), access_log=None)
@@ -666,9 +929,10 @@ async def main():
     try:
         app.apply_ndi()
         await app.apply_web()
+        app.apply_voice()
     except Exception as e:
         print("outputs:", repr(e), flush=True)
-    await asyncio.gather(app.engine_loop(), app.meter_loop(), app.translation_loop(), app.draw_loop())
+    await asyncio.gather(app.engine_loop(), app.meter_loop(), app.translation_loop(), app.draw_loop(), app.update_loop())
 
 
 def free(port):
