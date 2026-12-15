@@ -109,6 +109,8 @@ class Segmenter:
                     self.text += " "
             else:
                 if not self.text.strip():
+                    if not re.search(r"\w", part):
+                        continue  # full stop that came after the phrase was closed
                     self.t0 = max(0.0, t - lag)
                 self.text += part
                 self.t1 = self.last = t
@@ -117,6 +119,9 @@ class Segmenter:
 
     def quiet(self, t):
         if self.text.strip() and t - self.last > 1.6:
+            # The model writes the full stop only when the next word arrives. Do not wait for it.
+            if self.text.strip()[-1].isalnum():
+                self.text = self.text.rstrip() + "."
             self.close()
 
     def close(self):
@@ -149,6 +154,7 @@ def load_marian(src, dst):
     import torch
     from transformers import AutoTokenizer, MarianMTModel
     from models import TRANSLATE
+    from ptpt import european
     repo, prefix = TRANSLATE[src, dst]
     cuda = torch.cuda.is_available()
     tok = AutoTokenizer.from_pretrained(repo)
@@ -159,7 +165,8 @@ def load_marian(src, dst):
         with torch.inference_mode():
             x = tok([prefix + text], return_tensors="pt", truncation=True, max_length=256).to(model.device)
             y = model.generate(**x, num_beams=3, max_new_tokens=min(300, x.input_ids.shape[1] * 2 + 20), max_length=None)
-        return tok.batch_decode(y, skip_special_tokens=True)[0].strip()
+        out = tok.batch_decode(y, skip_special_tokens=True)[0].strip()
+        return european(out) if dst == "pt" else out
     run("Olá.")  # compile GPU kernels now, not on air
     return run
 

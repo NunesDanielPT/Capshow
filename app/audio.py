@@ -1,6 +1,7 @@
 """Audio sources. Each one calls sink(mono float32 at 16 kHz) from its own thread."""
 import os
 import queue
+import re
 import subprocess
 import threading
 import time
@@ -126,16 +127,24 @@ class Stream(Source):
             got = False
             try:
                 url, headers = resolve(self.url)
-                cmd = [exe, "-hide_banner", "-loglevel", "error", "-nostdin"]
+                cmd = [exe, "-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"]
                 if url.startswith("http") and headers:
                     cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
                 cmd += ["-i", url, "-vn", "-ac", "1", "-ar", str(SR), "-f", "f32le", "pipe:1"]
                 if self.closed.is_set():
                     return
                 self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
-                errors, beat = [], [time.monotonic()]
-                threading.Thread(target=lambda p=self.proc: errors.extend(p.stderr.read().decode("utf-8", "replace").splitlines()[-3:]),
-                                 daemon=True).start()
+                errors, beat, recorded = [], [time.monotonic()], [False]
+
+                def read_log(p=self.proc):
+                    for raw in p.stderr:
+                        text = raw.decode("utf-8", "replace").strip()
+                        # Live sources have no known duration; recordings do.
+                        if re.match(r"Duration: \d", text):
+                            recorded[0] = True
+                        errors.append(text)
+                        del errors[:-4]
+                threading.Thread(target=read_log, daemon=True).start()
 
                 def watchdog(p=self.proc):
                     while p.poll() is None:
@@ -161,8 +170,14 @@ class Stream(Source):
                         self.closed.wait(ahead - 0.3)
                     elif ahead < -2:
                         t0, sent = time.monotonic(), 0
-                self.proc.kill()
-                time.sleep(0.1)
+                try:
+                    done = self.proc.wait(1) == 0
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    done = False
+                if got and done and recorded[0] and not self.closed.is_set():
+                    self.status(False, "A gravação chegou ao fim.")
+                    return
                 reason = "A stream terminou ou caiu." if got else "Não consegui abrir a stream."
                 print("ffmpeg:", errors, flush=True)
             except ValueError as e:

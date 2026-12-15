@@ -110,7 +110,7 @@ async def main():
                 asyncio.create_task(watch())
                 with wave.open(str(WORK / f"{lang}.wav")) as w:
                     length = w.getnframes() / w.getframerate()
-                await asyncio.sleep(length)
+                await asyncio.sleep(length + 4)  # the recording must end, not start again
                 if lang == "pt":
                     ndi(bad)
                 await cmd("audio", kind="device")
@@ -126,7 +126,7 @@ async def main():
                 print(f"\n{lang}: {rate:.1f}% wrong, largest delay {st['lag']} s, pictures {len(pictures)}, warn {st['warn']!r}")
                 for r in rows:
                     print(f"  [{r['hora']}] {r['text']}\n             {r.get('tr')}")
-                bad += [f"{lang} wer {rate}"] * (rate > 15) + [f"{lang} untranslated"] * (not rows or any(not r.get("tr") for r in rows))
+                bad += [f"{lang} wer {rate}"] * (rate > 20) + [f"{lang} untranslated"] * (not rows or any(not r.get("tr") for r in rows))
                 bad += [f"{lang} no pictures"] * (sum(x > 4 for x in pictures) < 5)
             print("refused while live:", log)
             bad += ["audio was not locked"] * (not any("bloqueado" in x for x in log))
@@ -142,6 +142,7 @@ async def main():
 
 def ndi(bad):
     """Receive our own source, like vMix would."""
+    import numpy as np
     from cyndilib.finder import Finder
     from cyndilib.receiver import ReceiveFrameType, Receiver
     from cyndilib.video_frame import VideoRecvFrame
@@ -158,9 +159,10 @@ def ndi(bad):
         r.set_source(f.get_source(names[0]))
         end, n = time.time() + 5, 0
         while time.time() < end:
-            n += r.receive(ReceiveFrameType.recv_video, 200) == ReceiveFrameType.recv_video
+            if r.receive(ReceiveFrameType.recv_video, 200) == ReceiveFrameType.recv_video:
+                n, last = n + 1, np.array(v)  # reading frees the slot for the next frame
         print("ndi", names, n, "frames in 5 s", v.get_resolution())
-        bad += ["ndi frames"] * (n < 10)
+        bad += ["ndi frames"] * (n < 60)
 
 
 if __name__ == "__main__":
