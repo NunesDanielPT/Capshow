@@ -2,28 +2,43 @@
 
 # CAPSHOW
 
-Live AI captions for events on Windows. Speech from the sound desk becomes captions on screen, transcribed locally on the GPU in European Portuguese or English. Part of [ShowKit](https://github.com/NunesDanielPT/launcher-catalog).
+Live captions and translation for events on Windows. Speech from the sound desk, Dante or a stream becomes captions in European Portuguese or English, translated into the other language. Everything runs locally on the GPU and works without internet after the first setup. Part of [ShowKit](https://github.com/NunesDanielPT/launcher-catalog).
 
-**Status: in development. Version 0.1.0 is a test version: it compares speech engines and does not put captions on screen yet.** The v1 plan is in [docs/PLAN.md](docs/PLAN.md).
+## Features
 
-## Engine bench
+- **Audio:** sound card, Dante Virtual Soundcard, or a stream (SRT, RTMP, RTSP, UDP, HTTPS and pages such as YouTube). Locked while live.
+- **Outputs, switchable while live:** NDI with transparency, a transparent web page for vMix or OBS, and fullscreen HDMI on a key colour. NDI and HDMI each show the original, the translation or both, and the web page has one address for each.
+- **Preview** of what is on air, drawn from the same picture the outputs use.
+- **Transcript** saved phrase by phrase with time, original and translation. Exports to TXT, CSV, and SRT in each language.
+- **Style** per event: font, size, colours, outline, shadow, box, position, one or two lines.
+- **Names and terms** per event, corrected before they go on air.
 
-Plays audio in real time through each candidate engine and reports word errors, caption delay and GPU memory. Needs Windows 10/11, an NVIDIA GPU and about 25 GB of free disk space.
+## Install
 
-1. Install CAPSHOW from ShowKit, or from [Releases](https://github.com/NunesDanielPT/Capshow/releases/latest).
-2. Click **Instalar motores** once. Everything stays inside `%LOCALAPPDATA%\CAPSHOW`.
-3. Add Portuguese and English audio (MP3, WAV, M4A...).
-4. Click **Testar**. By default it takes 3 minutes from each file, starting at minute 5.
-5. Correct each `.referencia.txt` while listening to the matching `.excerto.wav`, then click **Recalcular** to get the error rates.
+Install from ShowKit, or from [Releases](https://github.com/NunesDanielPT/Capshow/releases/latest). Needs Windows 10/11, an NVIDIA GPU and 20 GB free during the first setup. Uninstalling removes everything it downloaded and keeps your transcripts and settings.
 
-Uninstalling removes the engines and models but keeps your audio and results.
+## Use in vMix
 
-| Engine | Used for | Model |
-|---|---|---|
-| Nemotron 3.5 ASR Streaming | Portuguese and English | `nvidia/nemotron-3.5-asr-streaming-0.6b` |
-| CAMÕES (Whisper large-v3 fine-tune) | Portuguese | `amalia-llm/CAMOES-whisper-asr` |
-| Whisper large-v3 turbo | English, and the reference draft | `openai/whisper-large-v3-turbo` |
+Turn on **Página web**, copy the address, then Add Input > Web Browser at 1920 x 1080. Addresses end in `/legendas/original`, `/legendas/traducao` or `/legendas/ambos`.
 
-The CAMÕES model card states no licence, so it is for evaluation only until that is cleared up.
+## Not there yet
+
+Blackmagic key and fill. See [docs/PLAN.md](docs/PLAN.md).
+
+## Code
+
+| Folder | What |
+|---|---|
+| `app/` | Server, speech worker, caption renderer and interface (Python, HTML) |
+| `launcher/` | Windows window and HDMI output (C#, WebView2) |
+| `installer/` | Inno Setup script. A new `VERSION` publishes a release |
+| `tests/` | End-to-end test with the real models, run on Windows by GitHub Actions |
+| `engine-bench/` | Tool that compares speech engines |
+
+To work on the interface without a GPU: `CAPSHOW_FAKE=1 python app/server.py`, then open the printed port on 127.0.0.1.
+
+## Models and licences
+
+Speech: NVIDIA Nemotron 3.5 ASR Streaming 0.6B (OpenMDW 1.1). Translation: OPUS-MT by the University of Helsinki, `opus-mt-tc-big-en-pt` (CC BY 4.0) and `opus-mt-tc-bible-big-roa-en` (Apache 2.0). Font: Atkinson Hyperlegible Next (OFL). NDI is a registered trademark of Vizrt NDI AB.
 
 Created by **Daniel Nunes** · [github.com/NunesDanielPT](https://github.com/NunesDanielPT)

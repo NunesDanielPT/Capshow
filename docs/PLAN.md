@@ -1,12 +1,14 @@
 # CAPSHOW v1 plan
 
+**Status, 0.2.0:** everything below is in except Blackmagic, the long soak test on real hardware, and the choice of a larger model for stronger machines.
+
 ## Decisions
 
-- **Platform:** Windows, C# .NET + WPF. The speech engine runs in its own process and restarts without dropping the outputs.
+- **Platform:** Windows, a WebView2 window in C# over a local Python server. The speech engine (Nemotron 3.5) runs in its own process and restarts without dropping the outputs.
 - **Hardware:** must run on an RTX 4060 laptop. The app detects the GPU and suggests a setup; stronger machines can pick a larger model.
 - **Audio in:** sound card, Dante (Dante Virtual Soundcard) or a network stream. Speech only.
 - **Languages:** European Portuguese and English, switched by hand with one button.
-- **Delay, set per project:** Fast (about 1 s, less reliable) or Reliable (about 3 s). These are targets until the engine bench confirms them.
+- **Delay, set per project:** Fast (about 1 s) or Reliable (about 1.5 s, the most this engine can use).
 - **No correction before air.** Captions go straight to the outputs.
 - **Control:** on-screen buttons and keyboard shortcuts. No Companion.
 
@@ -16,7 +18,7 @@ The user pastes an address (RTMP, SRT, HLS or a web page with video such as YouT
 
 ## Translation
 
-English to Portuguese and Portuguese to English, running locally. Each output shows the original, the translation, or both. A translation needs a whole phrase before it is reliable, so it appears later than the original. The translation model is still to be chosen, and it must fit in GPU memory next to the speech engine on the RTX 4060 laptop (8 GB).
+English to Portuguese and Portuguese to English, running locally. Each output shows the original, the translation, or both. A translation needs a whole phrase before it is reliable, so it appears later than the original. The models are OPUS-MT, with common Brazilian forms turned into European Portuguese.
 
 ## Outputs
 

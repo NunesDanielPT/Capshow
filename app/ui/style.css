@@ -41,7 +41,7 @@ main>section{display:none;height:100%}
 main>section.on{display:grid}
 #direto,#aspeto{grid-template-columns:minmax(0,1.75fr) minmax(330px,1fr);gap:20px;padding:20px}
 .left{display:flex;flex-direction:column;gap:14px;min-width:0;min-height:0}
-.monitor{position:relative;aspect-ratio:16/9;width:100%;max-width:calc((100vh - 335px)*16/9);background:#17191b;outline:3px solid #17191b;align-self:center}
+.monitor{position:relative;aspect-ratio:16/9;width:100%;max-width:calc((100vh - 340px)*16/9);background:#17191b;outline:3px solid #17191b;align-self:center}
 #aspeto .monitor{max-width:calc((100vh - 190px)*16/9)}
 .monitor.claro{background:#c9d3d8}.monitor.cor{background:var(--key)}
 .live #air{outline:4px solid var(--red)}
@@ -55,7 +55,9 @@ main>section.on{display:grid}
 .seg button[aria-pressed=true]{background:var(--ink);color:#222;font-weight:600}
 #hide[aria-pressed=true]{background:var(--yellow);color:#221d00;font-weight:600}
 .sound{display:flex;align-items:center;gap:14px}
-.sound p{color:var(--soft);white-space:nowrap}.sound p.bad{color:var(--bad);white-space:normal}
+.sound p{color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%}.sound p.bad{color:var(--bad);white-space:normal}
+/* Fixed width: the buttons used in a show must never move. */
+#hide{width:162px}.sound .group{flex:none}
 .meter{position:relative;flex:1;min-width:120px;height:10px;background:#17191b}
 .meter i,.meter b{position:absolute;left:0;top:0;height:100%}
 .meter i{width:100%;background:linear-gradient(90deg,#cfd3d4 0 75%,var(--yellow) 75% 92%,var(--red) 92%);clip-path:inset(0 100% 0 0)}
@@ -64,7 +66,7 @@ main>section.on{display:grid}
 .outs article{background:var(--desk);padding:12px 14px;display:grid;grid-template-columns:1fr auto;gap:6px 8px;align-items:center}
 .outs article.on{box-shadow:inset 0 3px var(--ink)}
 .live .outs article.on{box-shadow:inset 0 3px var(--red)}
-.outs select{padding:4px 6px}
+.outs select{padding:4px 2px}.outs .switch{white-space:nowrap;gap:7px}
 .outs p{grid-column:1/-1;color:var(--soft);font-size:14px;overflow-wrap:anywhere;min-height:20px}
 .outs p button{padding:2px 8px;margin-left:4px}.outs p.bad{color:var(--bad)}
 .switch{display:inline-flex;align-items:center;gap:9px;cursor:pointer;font-weight:600}
@@ -113,5 +115,5 @@ table{border-collapse:collapse;width:100%;margin:20px 0 14px}th{text-align:left;
 .row>div{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row select,.row input[type=text]{max-width:440px;flex:0 1 440px}.row input.s{flex:0 0 110px}
 .locked{background:var(--raise);padding:10px 14px;border-left:4px solid var(--red)}
 code{font:inherit;background:var(--wall);border:1px solid var(--line);border-radius:4px;padding:4px 8px;user-select:all}
-@media (max-width:1180px){#engine{display:none}header{gap:10px}}
+@media (max-width:1240px){header{gap:10px}#event{max-width:150px}nav button{padding:8px 9px}#engine{font-size:13px;max-width:150px}#go{padding:11px 16px;font-size:16px}.outs article{padding:10px;gap:6px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}

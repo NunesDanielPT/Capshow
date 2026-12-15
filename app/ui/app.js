@@ -195,7 +195,7 @@ function outputs() {
   card('ndi', M.ndi.on, M.ndi.content, S.ndi.msg || (M.ndi.on ? `A enviar como “${M.ndi.name}”` : 'Desligado'), S.ndi.msg);
   const c = view.get('copiar', 'original'), url = webUrls()[0] + c;
   card('web', M.web.on, c, S.web.msg || (M.web.on ? `${S.web.viewers} ${S.web.viewers === 1 ? 'ligação' : 'ligações'}` : 'Desligada'), S.web.msg,
-    M.web.on && !S.web.msg ? [' ', el('button', {textContent: 'Copiar endereço', onclick: () => copy(url)})] : null);
+    M.web.on && !S.web.msg ? [' ', el('button', {textContent: 'Copiar', title: 'Copiar o endereço para o vMix ou OBS', onclick: () => copy(url)})] : null);
   const m = target();
   card('hdmi', hdmiOn, M.hdmi.content, !host ? 'Só na janela da app' : hdmiOn ? 'No ar: ' + (m?.label || 'ecrã') : m ? 'Pronto: ' + m.label : 'Sem segundo ecrã');
   $('#o-hdmi input').disabled = !host;

@@ -252,7 +252,10 @@ class Speech:
                     if (not feed.wait(b, changed) or late > 12 * SR or b - begin > self.HARD
                             or (b - begin > self.SOFT and calm >= 0.8 * SR)):
                         flush = 1
+                        calm_cut = calm >= 0.8 * SR
                         state["end"] = min(feed.total, max(state["end"], a))
+                        # Starting on silence helps the next decoder to catch its first word.
+                        state["next"] = state["end"] - (SR // 2 if calm_cut else 0)
                 if flush:
                     if flush > 1 + int(1.3 * SR / chunk_n) + 1:
                         return
@@ -270,7 +273,7 @@ class Speech:
         extra = {k: v for k, v in first.items() if k not in ("input_features", "attention_mask")}
         with self.torch.inference_mode():
             self.model.generate(input_features=chunks(), streamer=Pieces(p, lambda s: seg.add(s, state["t"], lag)), **extra)
-        return state.get("jump", state["end"]), True
+        return state.get("jump", state["next"]), True
 
 
 class FakeSpeech:
@@ -365,14 +368,14 @@ def main():
             while feed.epoch == epoch or not (feed.live or feed.total):
                 feed.cond.wait()
             epoch = feed.epoch
-        pos, more = 0, True
+        pos = -SR // 2  # half a second of silence before the first word
         while True:
             if "next" in cfg:
                 seg.close()
                 cfg.update(cfg.pop("next"))
             seg.lang = cfg["lang"]
             v = ver[0]
-            pos, more = speech.session(feed, pos, cfg["lang"], cfg["mode"], seg,
+            pos, _ = speech.session(feed, pos, cfg["lang"], cfg["mode"], seg,
                                        lambda: ver[0] != v or feed.epoch != epoch)
             if feed.epoch != epoch or (not feed.live and ver[0] == v):
                 break
