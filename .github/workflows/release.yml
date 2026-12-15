@@ -77,6 +77,11 @@ jobs:
           & "$env:APPDIR\ferramentas\uv.exe" pip install --python "$env:APPDIR\.venv" piper-tts
           & "$env:APPDIR\.venv\Scripts\python.exe" tests\e2e.py $env:APPDIR dist\e2e
           if ($LASTEXITCODE) { Get-Content dist\e2e\dados\motor.log -Tail 30; exit 1 }
+      - name: YouTube (GitHub's addresses are sometimes blocked, so this only informs)
+        continue-on-error: true
+        run: |
+          $env:PATH = "$env:APPDIR\.venv\Scripts;$env:PATH"
+          & "$env:APPDIR\.venv\Scripts\python.exe" tests\youtube.py $env:APPDIR "https://www.youtube.com/watch?v=v4dQX7ofzPk"
       - name: Uninstall frees the space
         run: |
           $dir = $env:APPDIR

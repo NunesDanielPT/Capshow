@@ -3,6 +3,7 @@ import os
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -11,6 +12,7 @@ import numpy as np
 
 SR = 16000
 SCHEMES = {"srt", "rtmp", "rtmps", "http", "https", "rtsp", "udp", "rtp"}
+FORMAT = "bestaudio[ext=webm]/bestaudio/best"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -91,34 +93,61 @@ class Device(Source):
 
 
 def resolve(url):
-    """Media address behind a web page (YouTube and similar), or the address itself."""
+    """(address, headers, piped). Piped = yt-dlp has to fetch the sound itself."""
     parts = urlsplit(url)
     if parts.scheme not in SCHEMES or not parts.netloc:
         raise ValueError("Endereço inválido. Usa srt://, rtmp://, rtsp://, udp:// ou https://")
     media = (".m3u8", ".mp3", ".aac", ".ts", ".mp4", ".wav", ".ogg", ".opus", ".flac", ".mpd", ".m4a")
     if parts.scheme not in ("http", "https") or parts.path.lower().endswith(media):
-        return url, {}
+        return url, {}, False
     import yt_dlp
     try:
-        with yt_dlp.YoutubeDL({"format": "bestaudio/best", "quiet": True, "noplaylist": True, "socket_timeout": 10}) as y:
+        with yt_dlp.YoutubeDL({"format": FORMAT, "quiet": True, "noplaylist": True, "socket_timeout": 10}) as y:
             info = y.extract_info(url, download=False)
-        return info["url"], info.get("http_headers") or {}
     except Exception as e:
-        print("yt-dlp:", repr(e), flush=True)
-        return url, {}  # plain audio servers (Icecast) have no extension
+        print("yt-dlp:", str(e)[:400], flush=True)
+        text = str(e).lower()
+        if "unsupported url" in text:
+            return url, {}, False  # plain audio servers (Icecast) have no extension
+        if "sign in" in text or "log in" in text or "login" in text:
+            raise PageError("Este site está a pedir login para este vídeo.")
+        if any(x in text for x in ("private", "unavailable", "removed", "not available")):
+            raise PageError("Este vídeo não está disponível.")
+        if "live event will begin" in text or "premieres in" in text:
+            raise PageError("Este direto ainda não começou.")
+        raise PageError("Não consegui abrir esta página.")
+    if info.get("is_live") or "m3u8" in (info.get("protocol") or ""):
+        return info["url"], info.get("http_headers") or {}, False
+    # YouTube refuses recordings (403) unless they are asked for in small ranges, which yt-dlp does.
+    return url, {}, True
+
+
+class PageError(Exception):
+    pass
 
 
 class Stream(Source):
     """Network stream. Only audio is decoded (-vn), and it reconnects by itself."""
 
     def __init__(self, url, sink, status):
-        self.url, self.proc = url.strip(), None
+        self.url, self.proc, self.page = url.strip(), None, None
         super().__init__(sink, status)
 
     def close(self):
         super().close()
-        if self.proc:
-            self.proc.kill()
+        self.kill()
+
+    def kill(self):
+        for p in (self.proc, self.page):
+            if p and p.poll() is None:
+                p.kill()
+
+    def fetch_page(self, url, exe):
+        """yt-dlp writing the sound to a pipe. It waits by itself when we are ahead."""
+        python = re.sub(r"pythonw(\.exe)$", r"python\1", sys.executable, flags=re.I)
+        return subprocess.Popen([python, "-m", "yt_dlp", "--quiet", "--no-warnings", "--no-playlist", "--no-part", "--no-cache-dir",
+                                 "--ffmpeg-location", exe, "-f", FORMAT, "-o", "-", "--", url],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, creationflags=NO_WINDOW)
 
     def _run(self):
         import imageio_ffmpeg
@@ -126,15 +155,21 @@ class Stream(Source):
         while not self.closed.is_set():
             got = False
             try:
-                url, headers = resolve(self.url)
+                self.page = None
+                url, headers, piped = resolve(self.url)
                 cmd = [exe, "-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"]
                 if url.startswith("http") and headers:
                     cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
-                cmd += ["-i", url, "-vn", "-ac", "1", "-ar", str(SR), "-f", "f32le", "pipe:1"]
+                cmd += ["-i", "pipe:0" if piped else url, "-vn", "-ac", "1", "-ar", str(SR), "-f", "f32le", "pipe:1"]
                 if self.closed.is_set():
                     return
-                self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
-                errors, beat, recorded = [], [time.monotonic()], [False]
+                if piped:
+                    self.page = self.fetch_page(url, exe)
+                self.proc = subprocess.Popen(cmd, stdin=self.page.stdout if piped else subprocess.DEVNULL,
+                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+                if piped:
+                    self.page.stdout.close()  # ffmpeg owns the reading end now
+                errors, beat, recorded = [], [time.monotonic()], [piped]
 
                 def read_log(p=self.proc):
                     for raw in p.stderr:
@@ -148,8 +183,9 @@ class Stream(Source):
 
                 def watchdog(p=self.proc):
                     while p.poll() is None:
-                        if time.monotonic() - beat[0] > 15 or self.closed.is_set():
-                            p.kill()
+                        # A page needs longer for its first sound.
+                        if time.monotonic() - beat[0] > (40 if piped and not got else 15) or self.closed.is_set():
+                            self.kill()
                         time.sleep(0.5)
                 threading.Thread(target=watchdog, daemon=True).start()
                 t0, sent = None, 0
@@ -173,16 +209,23 @@ class Stream(Source):
                 try:
                     done = self.proc.wait(1) == 0
                 except subprocess.TimeoutExpired:
-                    self.proc.kill()
                     done = False
+                if piped and done:
+                    try:
+                        done = self.page.wait(5) == 0
+                    except subprocess.TimeoutExpired:
+                        done = False
+                self.kill()
                 if got and done and recorded[0] and not self.closed.is_set():
                     self.status(False, "A gravação chegou ao fim.")
                     return
                 reason = "A stream terminou ou caiu." if got else "Não consegui abrir a stream."
-                print("ffmpeg:", errors, flush=True)
+                print("ffmpeg:", [x[:200] for x in errors], flush=True)
             except ValueError as e:
                 self.status(False, str(e))
                 return
+            except PageError as e:
+                reason = str(e)
             except Exception as e:
                 print("stream:", repr(e), flush=True)
                 reason = "Não consegui abrir a stream."
