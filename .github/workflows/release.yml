@@ -1,10 +1,12 @@
 name: release
-# Builds and tests the installer. A tag vX.Y.Z also publishes it, and ShowKit picks it up.
+# Builds and tests the installer. When installer/VERSION names a version with no release yet,
+# it is also published, and ShowKit picks it up.
 on:
   push:
     branches: [main]
-    tags: ["v*"]
     paths: ["engine-bench/**", "launcher/**", "installer/**", ".github/workflows/release.yml"]
+concurrency:
+  group: release
 permissions:
   contents: write
 jobs:
@@ -18,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build
         run: |
-          $v = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.Substring(1) } else { '0.0.1' }
+          $v = (Get-Content installer\VERSION -Raw).Trim()
           "VERSION=$v" >> $env:GITHUB_ENV
           New-Item -ItemType Directory -Force dist | Out-Null
           $info = "using System.Reflection;[assembly: AssemblyVersion(`"$v.0`")][assembly: AssemblyFileVersion(`"$v.0`")]"
@@ -65,7 +67,11 @@ jobs:
             dist/*.exe
             dist/*.png
       - name: Publish
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME "dist/CAPSHOW-Setup-$env:VERSION.exe" --title "CAPSHOW $env:VERSION (test version)" --notes-file docs/RELEASE_NOTES.md
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $tags = gh release list --limit 200 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE) { exit 1 }
+          if ($tags -contains "v$env:VERSION") { "v$env:VERSION is already published"; exit 0 }
+          gh release create "v$env:VERSION" "dist/CAPSHOW-Setup-$env:VERSION.exe" --target $env:GITHUB_SHA --title "CAPSHOW $env:VERSION (test version)" --notes-file docs/RELEASE_NOTES.md

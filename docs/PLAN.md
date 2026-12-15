@@ -4,11 +4,19 @@
 
 - **Platform:** Windows, C# .NET + WPF. The speech engine runs in its own process and restarts without dropping the outputs.
 - **Hardware:** must run on an RTX 4060 laptop. The app detects the GPU and suggests a setup; stronger machines can pick a larger model.
-- **Audio in:** sound card or Dante (Dante Virtual Soundcard), speech only.
+- **Audio in:** sound card, Dante (Dante Virtual Soundcard) or a network stream. Speech only.
 - **Languages:** European Portuguese and English, switched by hand with one button.
 - **Delay, set per project:** Fast (about 1 s, less reliable) or Reliable (about 3 s). These are targets until the engine bench confirms them.
 - **No correction before air.** Captions go straight to the outputs.
 - **Control:** on-screen buttons and keyboard shortcuts. No Companion.
+
+## Stream input
+
+The user pastes an address (RTMP, SRT, HLS or a web page with video such as YouTube). Only the audio is decoded; the video is discarded. The app reconnects by itself and warns when the stream drops. Captions follow the audio as it arrives, so they trail a picture of the same stream by the chosen caption delay.
+
+## Translation
+
+English to Portuguese and Portuguese to English, running locally. Each output shows the original, the translation, or both. A translation needs a whole phrase before it is reliable, so it appears later than the original. The translation model is still to be chosen, and it must fit in GPU memory next to the speech engine on the RTX 4060 laptop (8 GB).
 
 ## Outputs
 
@@ -16,8 +24,11 @@
 |---|---|
 | HDMI, fullscreen | Chroma key colour, selectable |
 | NDI | Alpha channel |
+| Web page | Transparent background |
 | Blackmagic, key + fill | The user assigns which connector is key and which is fill |
 | Blackmagic, single output | Chroma key colour |
+
+The web page is served by the app on the local network and opens as a browser input in vMix, OBS or similar, or in any browser. It uses the style of the event, has one address per language, and the user picks which network card it listens on. If the connection drops it recovers by itself.
 
 Blackmagic devices are detected automatically and every input and output is listed. Key + fill is offered only when the device reports support for it.
 
@@ -29,19 +40,16 @@ Font, size, weight, colour, outline, shadow (colour, offset, blur, opacity), bac
 
 1. Engine bench: choose the engine on real hardware.
 2. App shell, settings and engine process.
-3. Audio input with level meter and signal-loss warning.
+3. Audio input (sound card, Dante, stream) with level meter and signal-loss warning.
 4. Caption renderer and style editor.
-5. Outputs: HDMI, NDI, Blackmagic.
-6. Names and terms list per event, with automatic replacements.
-7. Clear, hide, pause; transcript saved continuously; SRT and TXT export.
-8. Four-hour soak test, installer, updates, first release in ShowKit.
+5. Outputs: HDMI, NDI, web page, Blackmagic.
+6. Translation between English and Portuguese.
+7. Names and terms list per event, with automatic replacements.
+8. Clear, hide, pause; transcript saved continuously; SRT and TXT export.
+9. Four-hour soak test, installer, updates, first release in ShowKit.
 
 ## Installer contract with ShowKit
 
 - Asset: `CAPSHOW-Setup-<version>.exe` (Inno Setup)
 - AppId: `{D9252315-8FE1-46D9-9A0C-D79C6E751A91}`
 - Executable: `CAPSHOW.exe`
-
-## v2
-
-Real-time translation. The recognised text and the displayed text are kept separate from v1 so a translator can sit between them.
