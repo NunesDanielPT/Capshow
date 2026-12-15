@@ -1,0 +1,29 @@
+name: probe
+on: {push: {branches: [probe]}}
+permissions: {contents: write}
+jobs:
+  models:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -q huggingface_hub && python probe/models.py
+  voice:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu && pip install -q sopro==2.2.0 piper-tts transformers==5.27.1 av accelerate && pip list | grep -i -E "torch|sopro" && python probe/voice.py
+      - run: |
+          git config user.name capshow-ci; git config user.email ci@users.noreply.github.com
+          git add probe/*.wav && git commit -qm "Reference voices [skip ci]" && git push
+  audio:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: LABSN/sound-ci-helpers@v1
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -q sounddevice==0.5.6 numpy; python probe/audio.py
