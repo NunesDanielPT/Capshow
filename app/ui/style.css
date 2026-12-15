@@ -11,7 +11,7 @@ button,select,input{font:inherit;color:inherit}
 button{background:var(--raise);border:0;border-radius:4px;padding:8px 14px;cursor:pointer}
 button:hover:not(:disabled){background:#5a5f62}
 button:disabled,select:disabled,input:disabled{opacity:.45;cursor:not-allowed}
-select,input[type=text],input[type=number]{background:var(--wall);border:1px solid var(--line);border-radius:4px;padding:7px 10px;min-width:0}
+select,input:is([type=text],[type=password]),input[type=number]{background:var(--wall);border:1px solid var(--line);border-radius:4px;padding:7px 10px;min-width:0}
 :focus-visible{outline:2px solid var(--yellow);outline-offset:2px}
 [hidden]{display:none!important}
 .hint{color:var(--soft);max-width:68ch}
@@ -81,11 +81,11 @@ main>section.on{display:grid}
 .sound p{flex:1;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sound p.bad{color:var(--bad);white-space:normal}
 /* Fixed width: the buttons used in a show must never move. */
 #hide{width:162px}.sound .group{flex:none}
-.outs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;background:var(--wall)}
+.outs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;background:var(--wall)}
 .outs article{background:var(--desk);padding:12px 12px;display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:6px 8px;align-items:center}
 .outs article.on{box-shadow:inset 0 3px var(--ink)}
 .live .outs article.on{box-shadow:inset 0 3px var(--red)}
-.outs select{padding:4px 2px}.outs .switch{white-space:nowrap;gap:7px}
+.outs select{padding:4px 2px}.outs .switch{white-space:nowrap;gap:7px;font-size:15px}
 .outs p{grid-column:1/-1;color:var(--soft);font-size:14px;overflow-wrap:anywhere;min-height:20px}
 .outs p button{padding:2px 8px;margin-left:4px}.outs p.bad{color:var(--bad)}
 .switch{display:inline-flex;align-items:center;gap:9px;cursor:pointer;font-weight:600}
@@ -165,7 +165,7 @@ table{border-collapse:collapse;width:100%;margin:20px 0 14px}th{text-align:left;
 .status{display:flex;align-items:center;gap:10px}.status::before{content:"";width:10px;height:10px;border-radius:5px;background:var(--soft);flex:none}.status.ok::before{background:#7fd18a}.status.bad::before{background:#ff5a47}
 
 /* ---------- sound desk ---------- */
-.desk{display:grid;grid-template-columns:3fr 5fr 1.15fr;grid-template-rows:auto minmax(0,1fr) auto;gap:10px 22px;padding:20px;height:100%;overflow:auto}
+.desk{display:grid;grid-template-columns:3fr 6fr 1.15fr;grid-template-rows:auto minmax(0,1fr) auto;gap:10px 22px;padding:20px;height:100%;overflow:auto}
 .desk h2{align-self:end}.desk h2 small{font-weight:400;font-size:14px;color:var(--soft);margin-left:8px}
 .bank{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(112px,1fr);gap:2px;min-height:330px}
 .strip{background:var(--desk);padding:14px 12px 12px;display:grid;grid-template-rows:auto 62px minmax(0,1fr) auto auto;gap:10px;justify-items:center;min-width:0}
@@ -184,7 +184,7 @@ table{border-collapse:collapse;width:100%;margin:20px 0 14px}th{text-align:left;
 .deskfoot{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px 26px;align-items:center;background:var(--desk);padding:12px 16px}.deskfoot input[type=range]{width:150px}.deskfoot .hint{flex:1 1 300px;font-size:14px}
 .row{display:grid;grid-template-columns:170px minmax(0,1fr);gap:14px;align-items:center}
 .row>label,.row>b{font-weight:400;color:var(--soft)}
-.row>div{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row select,.row input[type=text]{max-width:440px;flex:0 1 440px}.row input.s{flex:0 0 110px}
+.row>div{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row select,.row input:is([type=text],[type=password]){max-width:440px;flex:0 1 440px}.row input.s{flex:0 0 110px}
 .locked{background:var(--raise);padding:10px 14px;border-left:4px solid var(--red)}
 code{font:inherit;background:var(--wall);border:1px solid var(--line);border-radius:4px;padding:4px 8px;user-select:all}
 @media (max-width:1240px){header{gap:10px}#event{max-width:150px}nav button{padding:8px 9px}#engine{font-size:13px;max-width:150px}#go{padding:11px 16px;font-size:16px}.outs article{padding:10px;gap:6px}}
@@ -212,7 +212,9 @@ progress{width:100%;height:8px;appearance:none;border:0;background:#17191b}progr
   nav button{padding:8px 7px;font-size:14px}
   .outs article{grid-template-columns:minmax(0,1fr)}.outs article>select,.outs article>button{width:100%}.outs p{min-height:38px}
   .under small{display:none}.outs article{padding:10px 8px}.outs .switch{font-size:14px;gap:5px}.outs .switch input{width:30px;height:18px}.outs .switch input::after{width:12px;height:12px}.outs .switch input:checked::after{left:14px}.outs p{font-size:13px;line-height:1.35}
-  .stage .monitor{max-width:calc((100vh - 445px)*16/9)}#aspeto .monitor{max-width:calc((100vh - 190px)*16/9)}
+  .outs{grid-template-columns:repeat(3,minmax(0,1fr))}.outs article{grid-template-columns:auto minmax(0,1fr);gap:4px 8px;padding:8px}.outs article>select,.outs article>button{justify-self:end;max-width:96px;padding:3px 4px;font-size:13px}.outs p{min-height:18px}
+  .bank{grid-auto-columns:minmax(0,1fr)!important}.strip{min-width:0;padding:12px 5px!important}.strip h3{font-size:13px!important;white-space:nowrap}.strip button{padding-left:2px;padding-right:2px;font-size:14px}.strip select{width:100%;min-width:0;font-size:13px;padding-left:4px}
+  .stage .monitor{max-width:calc((100vh - 452px)*16/9)}#aspeto .monitor{max-width:calc((100vh - 190px)*16/9)}
   .input{grid-template-columns:minmax(130px,1fr) auto auto minmax(60px,.5fr);gap:10px;padding:8px 10px}#listen{min-width:0}.input .seg button{padding:5px 8px;font-size:14px}
   .langs select{font-size:14px;padding:6px 2px}.langs{gap:4px!important}
   .desk{gap:8px 12px;padding:14px}.bank{grid-auto-columns:minmax(88px,1fr)}.strip{padding:12px 7px}.strip h3{font-size:14px}.fader{gap:6px}#definicoes{grid-template-columns:190px minmax(0,1fr)}

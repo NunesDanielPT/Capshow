@@ -186,7 +186,7 @@ const vu = (key, flat) => { const v = el('div', {className: 'vu' + (flat ? ' fla
 $('.scale').append(...[-60, -48, -36, -24, -18, -12, -6, 0].map(d => el('span', {textContent: String(d).replace('-', '−'), style: `bottom:${100 * (1 - d / LOW)}%`})));
 function meter(m) {
   lag = m.lag;
-  for (const k of ['input', 'voice', 'master', 'card', 'ndi', 'hdmi', 'deck', 'web']) {
+  for (const k of ['input', 'voice', 'master', 'card', 'ndi', 'hdmi', 'deck', 'web', 'room']) {
     const lv = m.lv[k] || [0, 0], now = bars[k] ||= [[0, 0], [0, 0]];
     // Quick up, slow down, like a real meter.
     now.forEach((c, i) => { const x = place(lv[i]); c[0] = Math.max(x, c[0] - 0.03); c[1] = Math.max(x, c[1] - 0.008); });
@@ -265,9 +265,13 @@ function outputs() {
   const D = S.deck, outs = D.cards.filter(x => x.out);
   card('deck', M.deck.on, M.deck.content, D.msg || (M.deck.on ? T('No ar: {x}', {x: T(WAYS[M.deck.way]) + ', ' + D.modes[M.deck.mode]}) : !D.driver ? T('Sem placa') : !outs.length ? T('Sem placa') : T('Pronto: {x}', {x: T(WAYS[M.deck.way])})), D.msg,
     D.msg || !M.deck.on ? [' ', el('button', {textContent: T('Configurar'), onclick: () => { category('saidas'); $('#blackmagic')?.scrollIntoView(); }})] : null);
+  const R = S.room, B = $('#o-room'), ok = R.state === 'ligada';
+  B.classList.toggle('on', M.room.on); B.querySelector('input').checked = M.room.on;
+  B.querySelector('p').className = R.msg ? 'bad' : '';
+  B.querySelector('p').textContent = R.msg || (!M.room.url ? T('Por configurar') : !M.room.on ? T('Desligada') : !ok ? T('A ligar…') : [R.name || T('Ligada'), R.people != null ? T('{n} pessoas', {n: R.people}) : ''].filter(Boolean).join(', '));
   const v = S.voice, A = $('#o-voice'), P = A.querySelector('p'), X = M.mix;
   A.classList.toggle('on', M.voice.on); A.querySelector('input').checked = M.voice.on;
-  const goes = OUTS.filter(([k]) => X[k].on && X[k].src !== 'input' && (k !== 'ndi' || M.ndi.on) && (k !== 'web' || M.web.on) && (k !== 'hdmi' || X.hdmi.device) && (k !== 'deck' || M.deck.on)).map(([, t]) => T(t));
+  const goes = OUTS.filter(([k]) => X[k].on && X[k].src !== 'input' && (k !== 'ndi' || M.ndi.on) && (k !== 'web' || M.web.on) && (k !== 'hdmi' || X.hdmi.device) && (k !== 'deck' || M.deck.on) && (k !== 'room' || M.room.on)).map(([, t]) => T(t));
   P.className = v.msg || v.ready && M.voice.on && !goes.length ? 'bad' : '';
   P.textContent = v.msg || (!v.ready ? T('Por descarregar') : !M.voice.on ? T('Desligada') : v.state === 'loading' ? T('A carregar…') : !S.event.translate ? T('Liga a tradução para a ouvires')
     : !v.speaks.includes(S.event.target) ? T('Ainda não há voz para esta língua.') : goes.length ? T('Sai em: {x}', {x: goes.join(', ')}) : T('Não sai em lado nenhum. Escolhe na Mesa.'));
@@ -288,13 +292,19 @@ $('#o-voice input').onchange = e => {
 };
 $('#o-ndi input').onchange = e => send('ndi', {on: e.target.checked});
 $('#o-ndi select').onchange = e => { send('ndi', {content: e.target.value}); e.target.blur(); };
+$('#o-room input').onchange = e => {
+  if (S.machine.room.url) return send('room', {on: e.target.checked});
+  e.target.checked = false; toRoom(); notice('Escreve primeiro o endereço da sala.');
+};
+const toRoom = () => { category('saidas'); $('#plataforma')?.scrollIntoView(); };
+$('#toroom').onclick = toRoom;
 const WAYS = {two: 'Key e fill', external: 'Key e fill', chroma: 'Chroma', internal: 'Sobre o vídeo'};
 $('#o-deck input').onchange = e => send('deck', {on: e.target.checked});
 $('#o-deck select').onchange = e => { send('deck', {content: e.target.value}); e.target.blur(); };
 $('#o-web input').onchange = e => send('web', {on: e.target.checked});
 
 /* ---------- sound desk ---------- */
-const OUTS = [['card', 'Placa de som'], ['ndi', 'NDI'], ['hdmi', 'HDMI'], ['deck', 'Blackmagic'], ['web', 'Página web']];
+const OUTS = [['card', 'Placa de som'], ['ndi', 'NDI'], ['hdmi', 'HDMI'], ['deck', 'Blackmagic'], ['web', 'Página web'], ['room', 'Plataforma']];
 const FROM = {master: 'Master', input: 'Entrada', voice: 'Tradutor'};
 const held = new Set(), later = {};
 const soon = (key, fn) => { clearTimeout(later[key]); later[key] = setTimeout(fn, 40); };
@@ -344,7 +354,7 @@ function desk() {
         const o = X()[k], m = S.machine;
         x.paint(); pressed(on, o.on); on.textContent = T(o.on ? 'Ligada' : 'Desligada'); refill(src, FROM, o.src);
         if (dev) refill(dev, Object.fromEntries([['', k === 'card' ? 'Saída predefinida do Windows' : 'Escolher…'], ...lists.outputs.map(d => [d.name, d.name])]), o.device);
-        const why = S.cards[k] || (!o.on ? '' : k === 'ndi' && !m.ndi.on ? 'Liga o NDI no Direto.' : k === 'web' && !m.web.on ? 'Liga a página web no Direto.' : k === 'deck' && !m.deck.on ? 'Liga o Blackmagic no Direto.' : k === 'hdmi' && !o.device ? 'Escolhe a saída de som do ecrã.' : o.src === 'voice' && !m.voice.on ? 'A voz está desligada.' : '');
+        const why = S.cards[k] || (!o.on ? '' : k === 'ndi' && !m.ndi.on ? 'Liga o NDI no Direto.' : k === 'web' && !m.web.on ? 'Liga a página web no Direto.' : k === 'room' && !m.room.on ? 'Liga a Plataforma no Direto.' : k === 'room' && S.room.sound === 'erro' ? 'O som não está a chegar à plataforma. A tentar de novo.' : k === 'deck' && !m.deck.on ? 'Liga o Blackmagic no Direto.' : k === 'hdmi' && !o.device ? 'Escolhe a saída de som do ecrã.' : o.src === 'voice' && !m.voice.on ? 'A voz está desligada.' : '');
         note.className = why ? 'bad' : ''; note.textContent = T(why || (k === 'web' && o.on ? (S.web.hearers === 1 ? '1 a ouvir' : '{n} a ouvir') : ''), {n: S.web.hearers});
         x.root.classList.toggle('off', !o.on || !!why);
       });
@@ -444,7 +454,7 @@ function category(name) { cat = name; if (!$('#definicoes').classList.contains('
 const svg = d => { const x = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), q = document.createElementNS('http://www.w3.org/2000/svg', 'path'); x.setAttribute('viewBox', '0 0 24 24'); x.setAttribute('aria-hidden', 'true'); q.setAttribute('d', d); x.append(q); return x; };
 function settings(force) {
   if (!S || !$('#definicoes').classList.contains('on')) return;
-  const box = $('#settings'), M = S.machine, key = JSON.stringify([cat, {...M, mix: 0, listen: 0}, S.event.id, S.event.mode, S.event.clearAfter, S.event.name, S.state, S.source, S.web.msg, S.ndi.msg, {...S.deck, up: {...S.deck.up, late: 0}}, S.events.length, S.engine.state, S.langs, S.voice.ready, S.pack.state, S.pack.id, hdmiOn]);
+  const box = $('#settings'), M = S.machine, key = JSON.stringify([cat, {...M, mix: 0, listen: 0}, S.event.id, S.event.mode, S.event.clearAfter, S.event.name, S.state, S.source, S.web.msg, S.ndi.msg, {...S.deck, up: {...S.deck.up, late: 0}}, {...S.room, people: 0}, S.events.length, S.engine.state, S.langs, S.voice.ready, S.pack.state, S.pack.id, hdmiOn]);
   if (!force && (key === settingsKey || box.contains(document.activeElement) && document.activeElement.type === 'text')) return;
   settingsKey = key;
   $('#cats').replaceChildren(...CATS.map(([id, t]) => { const b = el('button', {onclick: () => category(id)}, svg(ICON[id]), el('span', {textContent: T(t)})); if (id === cat) b.setAttribute('aria-current', 'page'); return b; }));
@@ -507,6 +517,15 @@ function settings(force) {
       return [part(h('HDMI'), monitors.length ? el('div', {className: 'screens'}, ...monitors.map(m => { const [w, t] = m.size.split(' × ').map(Number); return el('button', {className: 'screen', 'aria-pressed': m.id === mon?.id, style: `aspect-ratio:${w}/${t}`, onclick: () => { M.hdmi.monitor = m.id; send('hdmi', {monitor: m.id}); if (hdmiOn) hdmi(true); }}, el('b', {textContent: m.number}), el('small', {textContent: m.size}), m.primary ? el('small', {textContent: T('Principal')}) : null); })) : hint('Nenhum ecrã extra ligado'),
           row('Cor de fundo', el('div', {className: 'swatches'}, ...[['#00B140', 'Verde'], ['#0047BB', 'Azul'], ['#000000', 'Preto']].map(([c, t]) => el('button', {style: 'background:' + c, title: T(t), 'aria-label': T(t), 'aria-pressed': M.hdmi.key.toUpperCase() === c, onclick: () => setKey(c)})), el('input', {type: 'color', value: M.hdmi.key, 'aria-label': T('Cor de fundo'), onchange: e => setKey(e.target.value)}))), hint('Para sair do ecrã inteiro também podes carregar em Esc nesse ecrã.')),
         blackmagic(),
+        (() => {
+          const r = M.room, R = S.room;
+          return el('section', {id: 'plataforma'}, h('Plataforma de eventos'), hint('Envia as legendas, a tradução e o som para a sala do evento na internet, para cada pessoa acompanhar no telemóvel.'),
+            row('Endereço da sala', text(r.url, v => send('room', {url: v}))),
+            row('Chave', el('input', {type: 'password', autocomplete: 'off', placeholder: T(R.key ? 'Guardada neste computador' : 'Cola aqui a chave da sala'), onchange: e => { const x = e.target.value; e.target.blur(); if (x.trim()) send('room', {key: x}); }})),
+            R.msg ? status('bad', R.msg) : R.state === 'ligada' ? status('ok', !M.mix.room.on ? 'Ligada, só com legendas.' : R.sound === 'ligado' ? 'Ligada, com legendas e som.' : 'Ligada. O som está a ligar…') : R.state ? status('', 'A ligar…') : null,
+            el('div', {}, el('button', {textContent: T(r.on ? 'Desligar' : 'Ligar'), disabled: !r.url, onclick: () => send('room', {on: !r.on})}), ' ', el('button', {textContent: T('Abrir a Mesa'), onclick: () => tab('som')})),
+            hint('O endereço e a chave vêm do painel da plataforma. Na Mesa escolhes que som envia: só o tradutor, a entrada ou o Master. Se a internet falhar, volta a ligar sozinho e envia as frases que faltaram.'));
+        })(),
         part(h('NDI'), row('Nome na rede', text(M.ndi.name, v => send('ndi', {name: v}))), S.ndi.msg ? status('bad', S.ndi.msg) : null, hint('1920 × 1080, 25 imagens por segundo, com transparência e com o som que escolheres na Mesa.')),
         part(h('Página web'), row('Placa de rede', sel(Object.fromEntries([['0.0.0.0', 'Todas'], ...lists.ips.map(i => [i, i === '127.0.0.1' ? 'Só neste computador' : i])]), M.web.ip, v => send('web', {ip: v}))), row('Porta', text(M.web.port, v => /^\d+$/.test(v) ? send('web', {port: +v}) : notice('A porta é um número.'), false, 's')),
           S.web.msg ? status('bad', S.web.msg) : null, ...Object.keys(NAMES).map(k => addr(NAMES[k], base + k)), addr('Legendas com som', base + 'original?som'), addr('Só o som, para telemóveis', base.replace('legendas/', 'som')),

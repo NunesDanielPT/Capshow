@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +21,7 @@ import langs
 import mixer
 import render
 import store
+import uplink
 from i18n import tr
 
 HERE = Path(__file__).resolve().parent
@@ -69,6 +71,7 @@ class App:
         self.cards, self.card_msg = {}, {"card": "", "hdmi": ""}
         self.deck_closing = False
         self.deck, self.deck_opts, self.deck_msg, self.deck_up, self.deck_info = None, None, "", {}, dict(driver=True, cards=[])
+        self.up, self.up_info = None, dict(state="", msg="", name="", sound="", people=None)
         self.hearers = {}  # browser listeners: queue -> quality
         self.heard = []
         i18n.current[0] = self.set.machine["ui"] or "pt"
@@ -136,6 +139,8 @@ class App:
             self.orig.set_tail(m["text"])
             self.touch()
             self.tell(dict(t="live", id=m["id"], hora=self.script.clock(m["t0"] + self.offset), text=m["text"]))
+            if self.up:
+                self.up.live(dict(t="live", session=self.script.id, id=m["id"], at=self.when(m["t0"] + self.offset), lang=m.get("lang", self.set.event["lang"]), text=m["text"]))
         elif k == "phrase" and self.script:
             row = dict(id=m["id"], t0=round(m["t0"] + self.offset, 2), t1=round(m["t1"] + self.offset, 2),
                        hora=self.script.clock(m["t0"] + self.offset), lang=m["lang"], text=m["text"])
@@ -145,6 +150,8 @@ class App:
             self.orig.commit(m["text"])
             self.touch()
             self.tell(dict(t="phrase", row=row))
+            if self.up:
+                self.up.phrase(self.for_room(row))
         elif k == "translation" and self.script:
             row = next((r for r in reversed(self.rows) if r["id"] == m["id"]), None)
             if row:
@@ -153,6 +160,8 @@ class App:
                 self.speak(m["id"], m["text"], m["lang"])
                 self.pending += m["text"].split()
                 self.tell(dict(t="phrase", row=row))
+                if self.up:
+                    self.up.phrase(self.for_room(row))
         elif k == "stopped" and self.state == "a terminar":
             asyncio.get_running_loop().call_later(4 if self.set.event["translate"] else 0.2, self.finish)
 
@@ -174,6 +183,7 @@ class App:
         self.config_engine()
         self.control(k="start", id=1)
         self.tell(dict(t="rows", rows=[]))
+        self.room_session()
         self.push_state()
 
     def end_live(self):
@@ -188,6 +198,8 @@ class App:
         if self.state != "a terminar":
             return
         self.script.close()
+        if self.up:
+            self.up.end()
         self.script, self.state, self.live_since, self.lag = None, "parado", None, None
         self.clear()
         self.source()
@@ -198,6 +210,8 @@ class App:
         self.orig.clear()
         self.trans.clear()
         self.dirty.set()
+        if self.up:
+            self.up.clear()
 
     def touch(self):
         self.changed = time.monotonic()
@@ -293,6 +307,47 @@ class App:
         self.desk.route("ndi", self.ndi.sound if self.ndi and m["ndi"]["on"] else None)
         loop = asyncio.get_running_loop()
         self.desk.route("web", (lambda b: loop.call_soon_threadsafe(self.on_web_sound, b)) if m["web"]["on"] and self.web else None)
+
+        self.desk.route("room", self.up.sound if self.up and m["room"]["on"] else None)
+        if self.up:
+            self.up.set_sound(m["room"]["on"])
+
+    # ---------- event platform ----------
+    def when(self, t):
+        """Time of day of a moment in the session, with the computer's time zone."""
+        return (self.script.start + timedelta(seconds=t)).astimezone().isoformat(timespec="milliseconds")
+
+    def for_room(self, row):
+        d = dict(t="phrase", session=self.script.id, id=row["id"], at=self.when(row["t0"]), end=self.when(row["t1"]), lang=row["lang"], text=row["text"])
+        return {**d, "tr": row["tr"], "to": row["to"]} if row.get("tr") else d
+
+    def room_session(self):
+        if self.up and self.script:
+            e = self.set.event
+            self.up.begin(dict(id=self.script.id, event=e["name"], lang=e["lang"], target=e["target"] if e["translate"] else "", start=self.when(0)),
+                          [self.for_room(r) for r in self.rows[-uplink.KEEP:]])
+
+    def apply_room(self):
+        r = self.set.machine["room"]
+        if self.up:
+            self.desk.route("room", None)
+            self.up.close()
+            self.up = None
+        self.up_info = dict(state="", msg="", name="", sound="", people=None)
+        if r["on"] and r["url"]:
+            loop = asyncio.get_running_loop()
+            self.up_info["state"] = "a ligar"
+            self.up = uplink.Uplink(r["url"], r["key"], VERSION, lambda who, i: loop.call_soon_threadsafe(self.on_room, who, i))
+            self.up.start()
+            self.up.show(not self.hidden)
+            self.room_session()
+
+    def on_room(self, who, info):
+        if who is self.up:
+            if info["msg"] != self.up_info["msg"] or info["state"] != self.up_info["state"]:
+                print("platform:", info["state"], info["msg"], flush=True)
+            self.up_info = info
+            self.push_state()
 
     def on_web_sound(self, block):
         if not self.hearers:
@@ -742,7 +797,7 @@ class App:
     # ---------- control ----------
     def snapshot(self):
         return dict(t="state", state=self.state, since=self.live_since, hidden=self.hidden, engine=self.engine, warn=self.warn,
-                    machine=self.set.machine, event=self.set.event, events=[dict(id=e["id"], name=e["name"]) for e in self.set.events],
+                    machine={**self.set.machine, "room": {**self.set.machine["room"], "key": ""}}, room=dict(self.up_info, key=bool(self.set.machine["room"]["key"])), event=self.set.event, events=[dict(id=e["id"], name=e["name"]) for e in self.set.events],
                     source=dict(ok=self.src_ok, msg=self.src_msg, silent=self.silent, testing=self.test_stream),
                     listen=dict(on=bool(self.ear), msg=self.ear_msg), version=VERSION, update=self.update, pack=self.pack,
                     voice=dict(state=self.mouth_state, msg=self.mouth_msg, ready=langs.voice_ready() or FAKE, speaks=list(langs.SPOKEN)),
@@ -767,6 +822,8 @@ class App:
         elif c == "hide":
             self.hidden = bool(m["on"])
             self.dirty.set()
+            if self.up:
+                self.up.show(not self.hidden)
         elif c == "clear":
             self.clear()
         elif c == "dismiss":
@@ -860,6 +917,18 @@ class App:
                 n["content"] = m["content"]
             self.apply_ndi()
             self.apply_mix()
+        elif c == "room":
+            r, was = M["room"], dict(M["room"])
+            if "url" in m:
+                r["url"] = uplink.check(uplink.room(str(m["url"]))) if str(m["url"]).strip() else ""
+            if "key" in m:
+                r["key"] = str(m["key"]).strip()[:500]
+            r["on"] = bool(m.get("on", r["on"])) and bool(r["url"])
+            if m.get("on") and not r["url"]:
+                raise ValueError(tr("Escreve primeiro o endereço da sala em Definições, Saídas."))
+            if r != was:
+                self.apply_room()
+                self.apply_mix()
         elif c == "deck":
             d = M["deck"]
             for k, allowed in (("content", CONTENTS), ("mode", deck.MODES), ("way", ("two", "external", "internal", "chroma"))):
@@ -1102,6 +1171,7 @@ async def main():
         app.apply_ndi()
         await app.apply_web()
         await app.find_decks()
+        app.apply_room()
         app.apply_mix()
         app.apply_voice()
         app.apply_mix()

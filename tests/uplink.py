@@ -1,0 +1,112 @@
+"""Sends to the test platform and breaks the connection on the way. python tests/uplink.py APP_DIR"""
+import asyncio
+import sys
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
+from platform_in import KEY, Platform  # noqa: E402
+
+import uplink  # noqa: E402
+
+bad, PORT = [], 18931
+
+
+def check_(what, ok, *seen):
+    print("ok  " if ok else "BAD ", what, *seen, flush=True)
+    if not ok:
+        bad.append(what)
+
+
+async def until(fn, s=15):
+    t = time.time()
+    while time.time() - t < s:
+        if fn():
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def main():
+    for u, ok in (("https://x.pt/api/s/", True), ("http://x.pt/s", False), ("http://192.168.1.5:80/s", True), ("ola", False)):
+        try:
+            uplink.check(u)
+            check_("address " + u, ok)
+        except ValueError:
+            check_("address " + u, not ok)
+    p = Platform()
+    await p.start(PORT)
+    seen = []
+    ups = []
+
+    def up(room="sala-1", key=KEY):
+        x = uplink.Uplink(f"http://127.0.0.1:{PORT}/api/{room}", key, "0", lambda who, i: seen.append(i))
+        ups.append(x)
+        return x
+    for args, word in ((dict(key="errada"), "chave"), (dict(room="outra"), "não existe")):
+        seen.clear()
+        x = up(**args)
+        x.start()
+        check_("refused: " + word, await until(lambda: any(word in i["msg"] for i in seen)), seen[-1:])
+        x.close()
+        x.join(5)
+    seen.clear()
+    u = up()
+    u.start()
+    check_("connected", await until(lambda: seen and seen[-1]["state"] == "ligada" and seen[-1]["people"] == 12), seen[-1:])
+    u.begin(dict(id="s1", event="E", lang="pt", target="en"))
+    u.set_sound(True)
+    stop = threading.Event()
+
+    def desk():
+        t0, i = time.perf_counter(), 0
+        while not stop.is_set():
+            t = (np.arange(960) + i * 960) / 48000
+            u.sound(np.repeat((0.5 * np.sin(2 * np.pi * 443 * t))[:, None], 2, 1).astype(np.float32))
+            i += 1
+            time.sleep(max(0, t0 + i * 0.02 - time.perf_counter()))
+    threading.Thread(target=desk, daemon=True).start()
+    check_("sound connected", await until(lambda: seen[-1]["sound"] == "ligado"), seen[-1:])
+    row = lambda n, **k: dict(t="phrase", session="s1", id=n, at="", lang="pt", text=f"Frase {n}", **k)
+    for n in range(1, 6):
+        u.phrase(row(n))
+        u.phrase(row(n, tr=f"Phrase {n}", to="en"))
+        await asyncio.sleep(0.1)
+    u.clear()
+    u.show(False)
+    check_("phrases", await until(lambda: len(p.phrases) == 5 and all(x.get("tr") for x in p.phrases.values())))
+    check_("clear and hide", await until(lambda: {"t": "clear"} in p.got and {"t": "show", "on": False} in p.got))
+    p.sound.clear()
+    await asyncio.sleep(5)
+    s, peak, lost = p.heard()
+    check_("5 s of sound", 4.7 < s < 5.3 and 0.4 < peak < 0.6 and lost == 0, round(s, 2), round(peak, 2), lost)
+
+    # The internet goes away while people speak.
+    await p.ws.close()
+    for pc in p.pcs.values():
+        await pc.close()
+    await p.runner.cleanup()
+    check_("notices", await until(lambda: seen[-1]["state"] == "erro"), seen[-1:])
+    for n in range(6, 9):
+        u.phrase(row(n, tr=f"Phrase {n}", to="en"))
+    q = Platform()
+    await asyncio.sleep(1)
+    await q.start(PORT)
+    check_("comes back by itself, with what was missed", await until(lambda: len(q.phrases) == 8 and q.sessions, 25), len(q.phrases))
+    check_("still hidden", await until(lambda: {"t": "show", "on": False} in q.got))
+    check_("sound comes back", await until(lambda: q.heard()[0] > 1, 25), q.heard())
+    u.set_sound(False)
+    check_("sound off ends the session", await until(lambda: q.deleted == 1 and seen[-1]["sound"] == ""), q.deleted)
+    u.end()
+    check_("end", await until(lambda: q.sessions[-1]["live"] is False))
+    stop.set()
+    u.close()
+    u.join(6)
+    check_("closes", not u.is_alive())
+    print("problems:", bad)
+
+asyncio.run(main())
+sys.exit(bool(bad))

@@ -18,12 +18,13 @@ MACHINE = dict(audio=dict(kind="device", device="", channels=[0], url="", gain=0
                listen=dict(device="", volume=70, src="input"),
                mix=dict(input=dict(db=0, mute=False), voice=dict(db=0, mute=False), master=dict(db=0, mute=False), duck=False, duckDb=-15,
                         card=dict(on=True, src="voice", db=0, device=""), ndi=dict(on=False, src="master", db=0),
-                        hdmi=dict(on=False, src="master", db=0, device=""), deck=dict(on=False, src="master", db=0), web=dict(on=False, src="master", db=0)),
+                        hdmi=dict(on=False, src="master", db=0, device=""), deck=dict(on=False, src="master", db=0), web=dict(on=False, src="master", db=0), room=dict(on=True, src="voice", db=0)),
                ndi=dict(on=False, name="CAPSHOW", content="original"),
                web=dict(on=False, ip="0.0.0.0", port=8711),
                hdmi=dict(monitor="", content="original", key="#00B140"),
                # way: "two" (fill and key on two outputs), "external" (the card splits them), "chroma" or "internal" (over its input)
-               deck=dict(on=False, way="", fill="", key="", mode="Hp50", color="#00B140", content="original"), event="")
+               deck=dict(on=False, way="", fill="", key="", mode="Hp50", color="#00B140", content="original"),
+               room=dict(on=False, url="", key=""), event="")
 
 
 def new_event(name):

@@ -1,6 +1,6 @@
 # CAPSHOW v1 plan
 
-**Status, 0.5.0:** everything below is in except trying Blackmagic on a real card, the long soak test on real hardware, and the choice of a larger model for stronger machines.
+**Status, 0.6.0:** everything below is in except trying Blackmagic on a real card, the long soak test on real hardware, and the choice of a larger model for stronger machines.
 
 ## Decisions
 
