@@ -73,6 +73,6 @@ def receive(part, seconds):
             free_a(rx, C.byref(a))
     sound = np.concatenate(parts) if parts else np.zeros(1)
     out = dict(name=src.name.decode(), frames=frames, size=size, sound=len(sound) / 48000, time=time.time() - (first or end),
-               peak=float(np.abs(sound).max()), gap=max(np.diff(stamps), default=0))
+               peak=float(np.abs(sound).max()), gap=float(max(np.diff(stamps), default=0)))
     f("recv_destroy", None, P)(rx)
     return out
