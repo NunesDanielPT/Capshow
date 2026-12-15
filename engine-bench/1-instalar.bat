@@ -8,6 +8,8 @@ set "UV_CACHE_DIR=%~dp0ferramentas\cache"
 set "HF_HOME=%~dp0modelos"
 set "HF_HUB_DISABLE_SYMLINKS_WARNING=1"
 set "PYTHONUTF8=1"
+rem Started from PowerShell 7, its module path would break Windows PowerShell below.
+set "PSModulePath="
 if not defined CAPSHOW_CPU where nvidia-smi >nul 2>nul || (echo Nao encontrei o driver da NVIDIA. Instala-o e tenta outra vez. & pause & exit /b 1)
 if not exist "ferramentas\uv.exe" powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex"
 if not exist "ferramentas\uv.exe" (echo Falhou a instalacao do uv. Verifica a internet. & pause & exit /b 1)
