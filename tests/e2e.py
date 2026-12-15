@@ -222,36 +222,15 @@ def record(name, seconds):
 
 def ndi(bad):
     """Receive our own source, like vMix would."""
-    import numpy as np
-    from cyndilib.audio_frame import AudioRecvFrame
-    from cyndilib.finder import Finder
-    from cyndilib.receiver import ReceiveFrameType, Receiver
-    from cyndilib.video_frame import VideoRecvFrame
-    from cyndilib.wrapper.ndi_recv import RecvBandwidth, RecvColorFormat
-    with Finder() as f:
-        f.wait_for_sources(10)
-        names = [n for n in f.get_source_names() if "CAPSHOW" in n]
-        if not names:
-            bad.append("ndi source not found")
-            return
-        r = Receiver(color_format=RecvColorFormat.BGRX_BGRA, bandwidth=RecvBandwidth.highest)
-        v = VideoRecvFrame()
-        r.set_video_frame(v)
-        au = AudioRecvFrame()
-        r.set_audio_frame(au)
-        r.set_source(f.get_source(names[0]))
-        end, n, loud, got = time.time() + 5, 0, 0.0, 0
-        while time.time() < end:
-            kind = r.receive(ReceiveFrameType.recv_video | ReceiveFrameType.recv_audio, 200)
-            if kind == ReceiveFrameType.recv_audio:
-                a = np.zeros((au.num_channels, au.num_samples), np.float32)
-                au.fill_read_data(a)
-                got, loud = got + a.shape[1], max(loud, float(np.abs(a).max()))
-            if kind == ReceiveFrameType.recv_video:
-                n, last = n + 1, np.array(v)  # reading frees the slot for the next frame
-        print("ndi", names, n, "frames in 5 s", v.get_resolution())
-        print("ndi sound", round(got / 48000, 2), "s, peak", round(loud, 3))
-        bad += ["ndi frames"] * (n < 60) + ["ndi sound"] * (got < 3 * 48000 or loud < 0.05)
+    from ndi_in import receive
+    got = receive("CAPSHOW", 5)
+    print("ndi", got)
+    if not got:
+        bad.append("ndi source not found")
+        return
+    bad += ["ndi frames"] * (got["frames"] < 100)
+    # Nearly all the sound must arrive, at a steady pace, with someone speaking in it.
+    bad += ["ndi sound"] * (got["sound"] < 0.9 * got["time"] or got["time"] < 3 or got["peak"] < 0.05 or got["gap"] > 200)
 
 
 if __name__ == "__main__":
