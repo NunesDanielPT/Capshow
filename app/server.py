@@ -358,7 +358,7 @@ class App:
                 if line == "@@ok":
                     good = True
                     continue
-                if not line or line.startswith("@@"):
+                if not line or line.startswith("@@") or "HF_TOKEN" in line:
                     continue
                 pct = re.search(r"\((\d+)%\)$", line)
                 log = self.pack["log"]

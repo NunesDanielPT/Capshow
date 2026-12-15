@@ -260,6 +260,7 @@
 "Descarregar o ShowKit": "Download ShowKit",
 "Créditos": "Credits",
 "Transcrição: NVIDIA Nemotron 3.5 ASR. Tradução: OPUS-MT, Universidade de Helsínquia (CC BY 4.0 e Apache 2.0). Voz: Sopro V2, Samuel Vitorino (Apache 2.0), com vozes de referência sintéticas feitas a partir de gravações em domínio público (LJ Speech) e CC0 (Open Home Foundation). Letra: Atkinson Hyperlegible Next, Braille Institute (OFL). NDI® é uma marca registada da Vizrt NDI AB.": "Transcription: NVIDIA Nemotron 3.5 ASR. Translation: OPUS-MT, University of Helsinki (CC BY 4.0 and Apache 2.0). Voice: Sopro V2, Samuel Vitorino (Apache 2.0), with synthetic reference voices made from public domain (LJ Speech) and CC0 (Open Home Foundation) recordings. Font: Atkinson Hyperlegible Next, Braille Institute (OFL). NDI® is a registered trademark of Vizrt NDI AB.",
+"o Windows não a deixou abrir. Vê em Definições do Windows, Privacidade, Microfone, se as apps podem usá-lo": "Windows did not let it open. Check in Windows Settings, Privacy, Microphone, that apps may use it",
 "não está ligada": "it is not connected",
 "foi desligada": "it was disconnected",
 "o Windows não a deixou abrir": "Windows did not let it open",

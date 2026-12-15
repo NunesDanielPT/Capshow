@@ -88,6 +88,8 @@ def open_card(name, kind, make):
                 print(f"audio {kind}: {d['name']} via {api}, {chans} ch refused: {e!r}", flush=True)
                 if stream:
                     stream.close()
+    if kind == "input" and sys.platform == "win32":
+        raise RuntimeError(tr("o Windows não a deixou abrir. Vê em Definições do Windows, Privacidade, Microfone, se as apps podem usá-lo"))
     raise RuntimeError(tr("o Windows não a deixou abrir"))
 
 

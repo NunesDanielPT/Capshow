@@ -49,7 +49,10 @@ def fetch(repos):
         def watch():
             last = -1
             while not done.wait(1):
-                have = sum(f.stat().st_size for f in (folder(repo) / "blobs").glob("*") if f.is_file())
+                try:
+                    have = sum(f.stat().st_size for f in (folder(repo) / "blobs").glob("*"))
+                except OSError:
+                    continue  # a file was renamed while we looked
                 pct = min(99, int(100 * have / total)) if total else 0
                 if pct != last:
                     last = pct

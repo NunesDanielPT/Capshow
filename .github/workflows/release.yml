@@ -19,6 +19,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: LABSN/sound-ci-helpers@v1  # a virtual sound card, to test real Windows audio
+      - name: Let desktop apps use the microphone, as on a normal computer
+        run: |
+          foreach ($h in 'HKLM:','HKCU:') { foreach ($k in '', '\NonPackaged') {
+            $p = "$h\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone$k"
+            New-Item $p -Force | Out-Null; Set-ItemProperty $p Value Allow } }
       - name: Build
         run: |
           $v = (Get-Content installer\VERSION -Raw).Trim()
