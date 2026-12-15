@@ -36,8 +36,9 @@ class Video(C.Structure):
 def receive(part, seconds):
     """None if no source has `part` in its name, else a dict with what arrived."""
     import cyndilib
-    files = [f for f in (Path(cyndilib.__file__).parent / "wrapper/bin").rglob("*") if f.suffix == ".dll" or ".so" in f.name]
-    lib = C.CDLL(str(next(f for f in files if "ndi" in f.name.lower())))
+    bins = Path(cyndilib.__file__).parent / "wrapper/bin"
+    names = ("Processing.NDI.Lib.x64.dll", "libndi.so")  # Windows ships three; only this one has it all
+    lib = C.CDLL(str(next(x for x in bins.rglob("*") if x.name in names)))
 
     def f(name, result, *args):
         g = getattr(lib, "NDIlib_" + name)
