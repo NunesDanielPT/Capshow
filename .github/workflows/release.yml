@@ -1,0 +1,71 @@
+name: release
+# Builds and tests the installer. A tag vX.Y.Z also publishes it, and ShowKit picks it up.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths: ["engine-bench/**", "launcher/**", "installer/**", ".github/workflows/release.yml"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          $v = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.Substring(1) } else { '0.0.1' }
+          "VERSION=$v" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $info = "using System.Reflection;[assembly: AssemblyVersion(`"$v.0`")][assembly: AssemblyFileVersion(`"$v.0`")]"
+          Set-Content dist\Version.cs $info
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /optimize /platform:x64 `
+            /win32icon:logo\capshow.ico /out:dist\CAPSHOW.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll launcher\Launcher.cs dist\Version.cs
+          if ($LASTEXITCODE) { exit 1 }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; if ($LASTEXITCODE) { exit 1 } }
+          & $iscc "/DAppVersion=$v" installer\capshow.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Install like ShowKit does, open, prepare engines, uninstall
+        env:
+          CAPSHOW_CPU: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $silent = '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
+          $p = Start-Process "dist\CAPSHOW-Setup-$env:VERSION.exe" -ArgumentList ($silent + '/CLOSEAPPLICATIONS') -Wait -PassThru
+          if ($p.ExitCode) { throw "setup $($p.ExitCode)" }
+          $cat = (Invoke-RestMethod https://raw.githubusercontent.com/NunesDanielPT/launcher-catalog/main/apps.json).apps | Where-Object id -eq capshow
+          if ("CAPSHOW-Setup-$env:VERSION.exe" -notmatch $cat.asset) { throw 'asset pattern' }
+          $key = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($cat.detect.registryKey)"
+          "Detected: $($key.DisplayName) $($key.DisplayVersion) in $($key.InstallLocation)"
+          if ($key.DisplayVersion -ne $env:VERSION) { throw 'version' }
+          $dir = $key.InstallLocation
+          $exe = Join-Path $dir $cat.exe
+          $g = Start-Process $exe -PassThru; Start-Sleep 5
+          if ($g.HasExited) { throw 'window closed by itself' }
+          Stop-Process $g
+          cmd /c "`"$dir\1-instalar.bat`" < nul"
+          if ($LASTEXITCODE) { throw 'engine setup' }
+          Set-Content "$dir\audio\pt\a.mp3" x
+          Start-Process $exe -ArgumentList '--shot', "$PWD\dist\window.png" -Wait
+          $u = Start-Process "$dir\unins000.exe" -ArgumentList $silent -Wait -PassThru
+          Start-Sleep 5
+          "Left after uninstall:"; Get-ChildItem $dir -Recurse -File | ForEach-Object FullName
+          if (Test-Path "$dir\.venv") { throw 'uninstall left engines' }
+          if (-not (Test-Path "$dir\audio\pt\a.mp3")) { throw 'uninstall removed user audio' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer
+          path: |
+            dist/*.exe
+            dist/*.png
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME "dist/CAPSHOW-Setup-$env:VERSION.exe" --title "CAPSHOW $env:VERSION (test version)" --notes-file docs/RELEASE_NOTES.md

@@ -15,8 +15,9 @@ if not exist "ferramentas\uv.exe" (echo Falhou a instalacao do uv. Verifica a in
 "ferramentas\uv.exe" pip install --python .venv torch --torch-backend=auto || goto erro
 "ferramentas\uv.exe" pip install --python .venv -r app\requirements.txt || goto erro
 ".venv\Scripts\python.exe" -c "import torch,sys; ok=torch.cuda.is_available(); print('GPU:', torch.cuda.get_device_name() if ok else 'NAO DETETADA'); sys.exit(not ok and not __import__('os').environ.get('CAPSHOW_CPU'))" || goto erro
+echo ok> ".venv\pronto.txt"
 echo.
-echo Pronto. Poe os audios nas pastas audio\pt e audio\en e corre o 2-testar.bat
+echo Pronto. Poe os audios nas pastas audio\pt e audio\en e faz o teste, 2-testar.bat
 pause
 exit /b 0
 :erro

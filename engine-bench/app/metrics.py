@@ -75,7 +75,7 @@ def report(results, gpu):
         ok = clip["corrected"]
         if not ok:
             h.append("<p class=n>A referência ainda não foi corrigida, por isso <b>não há percentagem de erros</b>. "
-                     f"Corrige <b>{html.escape(clip['ref_file'])}</b> a ouvir o áudio e corre o 3-recalcular.bat.</p>")
+                     f"Corrige <b>{html.escape(clip['ref_file'])}</b> a ouvir o áudio e usa Recalcular (3-recalcular.bat).</p>")
         h.append("<table><tr><th>Motor<th>Modo<th>Palavras erradas<th>Atraso típico<th>Atraso nos piores 10%<th>Memória da GPU</tr>")
         for r in clip["runs"]:
             if r.get("error"):

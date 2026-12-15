@@ -7,3 +7,4 @@ engine-bench/audio/**/*
 !engine-bench/audio/pt/
 !engine-bench/audio/en/
 !engine-bench/audio/**/.gitkeep
+dist/
