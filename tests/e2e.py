@@ -166,9 +166,11 @@ async def main():
                 spoken = asyncio.create_task(asyncio.to_thread(record, cable_in, 25)) if cable_in and lang == "en" else None
                 with wave.open(str(WORK / f"{lang}.wav")) as w:
                     length = w.getnframes() / w.getframerate()
+                # NDI is measured while someone speaks: after the recording there is only silence.
+                seen = asyncio.create_task(asyncio.to_thread(ndi, bad)) if lang == "pt" else None
                 await asyncio.sleep(length + 4)  # the recording must end, not start again
-                if lang == "pt":
-                    ndi(bad)
+                if seen:
+                    await seen
                 await cmd("audio", kind="device")
                 if spoken:
                     peak = await spoken
