@@ -7,7 +7,10 @@ Live captions and translation for events on Windows. Speech from the sound desk,
 ## Features
 
 - **Audio:** sound card, Dante Virtual Soundcard, or a stream (SRT, RTMP, RTSP, UDP, HTTPS and pages such as YouTube). Locked while live.
-- **Input preview:** waveform, peak level and headphone listening.
+- **Input:** stereo meters, input volume and headphone listening, all usable while live.
+- **Spoken translation:** an artificial voice reads each translation on any sound output or Dante, in Portuguese, English, French or German (optional download).
+- **More languages:** Spanish, French, German, Italian, Dutch, Polish, Romanian, Swedish, Ukrainian and Russian, downloaded from Settings with a live log.
+- **Interface** in Portuguese and English, with a short tutorial and updates from GitHub inside the app.
 - **Outputs, switchable while live:** NDI with transparency, a transparent web page for vMix or OBS, and fullscreen HDMI on a key colour. NDI and HDMI each show the original, the translation or both, and the web page has one address for each.
 - **Preview** of what is on air, drawn from the same picture the outputs use.
 - **Transcript** saved phrase by phrase with time, original and translation. Exports to TXT, CSV, and SRT in each language.
@@ -40,6 +43,6 @@ To work on the interface without a GPU: `CAPSHOW_FAKE=1 python app/server.py`, t
 
 ## Models and licences
 
-Speech: NVIDIA Nemotron 3.5 ASR Streaming 0.6B (OpenMDW 1.1). Translation: OPUS-MT by the University of Helsinki, `opus-mt-tc-big-en-pt` (CC BY 4.0) and `opus-mt-tc-bible-big-roa-en` (Apache 2.0). Font: Atkinson Hyperlegible Next (OFL). NDI is a registered trademark of Vizrt NDI AB.
+Speech: NVIDIA Nemotron 3.5 ASR Streaming 0.6B (OpenMDW 1.1). Translation: OPUS-MT by the University of Helsinki, `opus-mt-tc-big-en-pt` (CC BY 4.0) and `opus-mt-tc-bible-big-roa-en` (Apache 2.0). Voice: Sopro V2 by Samuel Vitorino (Apache 2.0), with synthetic reference voices made with Piper models trained on public domain (LJ Speech) and CC0 (Open Home Foundation) recordings. Extra languages: OPUS-MT, each under CC BY 4.0 or Apache 2.0. Font: Atkinson Hyperlegible Next (OFL). NDI is a registered trademark of Vizrt NDI AB.
 
 Created by **Daniel Nunes** · [github.com/NunesDanielPT](https://github.com/NunesDanielPT)
