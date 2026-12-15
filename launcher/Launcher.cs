@@ -129,13 +129,13 @@ class MainForm : Form
     {
         var b = new Button { Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat, Padding = new Padding(10, 4, 10, 4),
             Margin = new Padding(0, 0, 8, 0), UseVisualStyleBackColor = false };
-        b.EnabledChanged += delegate { Paint(b); };
+        b.EnabledChanged += delegate { Tint(b); };
         b.Click += click;
-        Paint(b);
+        Tint(b);
         return b;
     }
 
-    static void Paint(Button b)
+    static void Tint(Button b)
     {
         b.BackColor = b.Enabled ? Accent : Color.FromArgb(48, 56, 66);
         b.ForeColor = Color.FromArgb(10, 20, 16);
