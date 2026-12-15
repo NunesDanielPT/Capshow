@@ -4,7 +4,7 @@ name: release
 on:
   push:
     branches: [main]
-    paths: ["app/**", "launcher/**", "installer/**", "tests/**", "setup.bat", ".github/workflows/release.yml"]
+    paths: ["app/**", "launcher/**", "deck/**", "installer/**", "tests/**", "setup.bat", ".github/workflows/release.yml"]
 concurrency:
   group: release
 permissions:
@@ -44,6 +44,18 @@ jobs:
             /win32icon:logo\capshow.ico /out:dist\app\CAPSHOW.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll `
             /r:Microsoft.Web.WebView2.Core.dll /r:Microsoft.Web.WebView2.WinForms.dll launcher\Shell.cs dist\Version.cs
           if ($LASTEXITCODE) { exit 1 }
+          # Blackmagic output, and the same program with pretend cards for the tests
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          New-Item -ItemType Directory -Force dist\deck | Out-Null
+          Set-Content dist\deck\build.bat @"
+          call "$vs\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cd /d "%~dp0"
+          midl /nologo /env x64 /h DeckLinkAPI_h.h /iid DeckLinkAPI_i.c /tlb DeckLinkAPI.tlb /I ..\..\deck\decklink-sdk ..\..\deck\decklink-sdk\DeckLinkAPI.idl || exit /b 1
+          cl /nologo /O2 /EHsc /MT /std:c++17 /utf-8 /W3 /I . ..\..\deck\capdeck.cpp DeckLinkAPI_i.c /Fe:..\app\capdeck.exe ole32.lib oleaut32.lib || exit /b 1
+          cl /nologo /O2 /EHsc /MT /std:c++17 /utf-8 /W3 /DCAPDECK_FAKE /I . ..\..\deck\capdeck.cpp DeckLinkAPI_i.c /Fe:capdeck-fake.exe ole32.lib oleaut32.lib || exit /b 1
+          "@
+          cmd /c dist\deck\build.bat
+          if ($LASTEXITCODE) { exit 1 }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; if ($LASTEXITCODE) { exit 1 } }
           & $iscc "/DAppVersion=$v" installer\capshow.iss
@@ -74,12 +86,23 @@ jobs:
           Get-Content dist\window.json, "$dir\dados\app.log" -ErrorAction SilentlyContinue
           if ($p.ExitCode) { throw "window test $($p.ExitCode)" }
           if (Get-Process pythonw -ErrorAction SilentlyContinue) { throw 'server left running' }
+      - name: Blackmagic key, fill, chroma and sound, with pretend cards
+        timeout-minutes: 5
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          & "$env:APPDIR\capdeck.exe" list
+          $env:CAPSHOW_DECK = "$PWD\dist\deck\capdeck-fake.exe"
+          & "$env:APPDIR\.venv\Scripts\python.exe" tests\deck.py "$env:APPDIR\app" dist\sdi
+          if ($LASTEXITCODE) { exit 1 }
       - name: Caption real speech, translate, NDI, web page
         timeout-minutes: 25
         env:
           CAPSHOW_CPU: "1"
           PYTHONUTF8: "1"
         run: |
+          $env:CAPSHOW_DECK = "$PWD\dist\deck\capdeck-fake.exe"; $env:CAPDECK_DUMP = "$PWD\dist\sdi"
+          Remove-Item dist\sdi\*
           & "$env:APPDIR\ferramentas\uv.exe" pip install --python "$env:APPDIR\.venv" piper-tts
           & "$env:APPDIR\.venv\Scripts\python.exe" tests\e2e.py $env:APPDIR dist\e2e --cable
           if ($LASTEXITCODE) { Get-Content dist\e2e\dados\motor.log, dist\e2e\dados\voz.log -Tail 30; exit 1 }

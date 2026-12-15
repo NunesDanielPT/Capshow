@@ -140,7 +140,8 @@ async def main():
                     break
             print("update", st["update"])
             bad += ["update"] * (st["update"]["state"] != "pronta")
-            for out in ("ndi", "web"):
+            await cmd("deck", way="two", on=True)
+            for out in ("ndi", "web", "deck"):
                 await cmd("mix", ch=out, src="master", on=True)
             for lang, (_, lines) in TEXT.items():
                 await cmd("event", lang=lang, target="es" if lang == "pt" else "pt")
@@ -193,6 +194,15 @@ async def main():
                     print(f"  [{r['hora']}] {r['text']}\n             {r.get('tr')}")
                 bad += [f"{lang} wer {rate}"] * (rate > 20) + [f"{lang} untranslated"] * (not rows or any(not r.get("tr") for r in rows))
                 bad += [f"{lang} no pictures"] * (sum(x > 4 for x in pictures) < 5)
+            up, sdi = st["deck"]["up"], Path(os.environ["CAPDECK_DUMP"]) if os.environ.get("CAPDECK_DUMP") else None
+            print("blackmagic", up, st["deck"]["msg"], st["machine"]["deck"])
+            if sdi:
+                await cmd("deck", on=False)
+                await asyncio.sleep(3)
+                note = [json.loads((sdi / f"{n}.json").read_text()) for n in (1001, 1002)]
+                same = note[0]["changes"] == note[1]["changes"]
+                print("sdi pictures", len(note[0]["changes"]), "fill and key together", same, "sound breaks", note[0]["gaps"], "late", up.get("late"))
+                bad += ["blackmagic"] * (not up.get("together") or not same or len(note[0]["changes"]) < 30 or note[0]["gaps"] > up.get("late", 0))
             print("refused while live:", log)
             bad += ["audio was not locked"] * (not any("bloqueado" in x for x in log))
             for kind in ("txt", "csv", "srt-original", "srt-traducao"):

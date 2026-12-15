@@ -10,7 +10,7 @@ import numpy as np
 
 RATE, BLOCK = 48000, 960  # 20 ms
 OFF = -60  # a fader at the bottom is silence
-OUTS = ("card", "ndi", "hdmi", "web")
+OUTS = ("card", "ndi", "hdmi", "deck", "web")
 SOURCES = ("master", "input", "voice")
 
 

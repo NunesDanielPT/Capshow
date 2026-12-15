@@ -186,7 +186,7 @@ const vu = (key, flat) => { const v = el('div', {className: 'vu' + (flat ? ' fla
 $('.scale').append(...[-60, -48, -36, -24, -18, -12, -6, 0].map(d => el('span', {textContent: String(d).replace('-', '−'), style: `bottom:${100 * (1 - d / LOW)}%`})));
 function meter(m) {
   lag = m.lag;
-  for (const k of ['input', 'voice', 'master', 'card', 'ndi', 'hdmi', 'web']) {
+  for (const k of ['input', 'voice', 'master', 'card', 'ndi', 'hdmi', 'deck', 'web']) {
     const lv = m.lv[k] || [0, 0], now = bars[k] ||= [[0, 0], [0, 0]];
     // Quick up, slow down, like a real meter.
     now.forEach((c, i) => { const x = place(lv[i]); c[0] = Math.max(x, c[0] - 0.03); c[1] = Math.max(x, c[1] - 0.008); });
@@ -262,9 +262,12 @@ function outputs() {
     M.web.on && !S.web.msg ? [' ', el('button', {textContent: T('Copiar'), title: T('Copiar o endereço para o vMix ou OBS'), onclick: () => copy(url)})] : null);
   const m = target();
   card('hdmi', hdmiOn, M.hdmi.content, !host ? T('Só na janela da app') : hdmiOn ? T('No ar: {x}', {x: label(m)}) : m ? T('Pronto: {x}', {x: label(m)}) : T('Sem segundo ecrã'));
+  const D = S.deck, outs = D.cards.filter(x => x.out);
+  card('deck', M.deck.on, M.deck.content, D.msg || (M.deck.on ? T('No ar: {x}', {x: T(WAYS[M.deck.way]) + ', ' + D.modes[M.deck.mode]}) : !D.driver ? T('Sem placa') : !outs.length ? T('Sem placa') : T('Pronto: {x}', {x: T(WAYS[M.deck.way])})), D.msg,
+    D.msg || !M.deck.on ? [' ', el('button', {textContent: T('Configurar'), onclick: () => { category('saidas'); $('#blackmagic')?.scrollIntoView(); }})] : null);
   const v = S.voice, A = $('#o-voice'), P = A.querySelector('p'), X = M.mix;
   A.classList.toggle('on', M.voice.on); A.querySelector('input').checked = M.voice.on;
-  const goes = OUTS.filter(([k]) => X[k].on && X[k].src !== 'input' && (k !== 'ndi' || M.ndi.on) && (k !== 'web' || M.web.on) && (k !== 'hdmi' || X.hdmi.device)).map(([, t]) => T(t));
+  const goes = OUTS.filter(([k]) => X[k].on && X[k].src !== 'input' && (k !== 'ndi' || M.ndi.on) && (k !== 'web' || M.web.on) && (k !== 'hdmi' || X.hdmi.device) && (k !== 'deck' || M.deck.on)).map(([, t]) => T(t));
   P.className = v.msg || v.ready && M.voice.on && !goes.length ? 'bad' : '';
   P.textContent = v.msg || (!v.ready ? T('Por descarregar') : !M.voice.on ? T('Desligada') : v.state === 'loading' ? T('A carregar…') : !S.event.translate ? T('Liga a tradução para a ouvires')
     : !v.speaks.includes(S.event.target) ? T('Ainda não há voz para esta língua.') : goes.length ? T('Sai em: {x}', {x: goes.join(', ')}) : T('Não sai em lado nenhum. Escolhe na Mesa.'));
@@ -276,6 +279,7 @@ function carried() {
   const on = {original: [], traducao: [], ambos: []}, M = S.machine;
   if (M.ndi.on) on[M.ndi.content].push('NDI');
   if (hdmiOn) on[M.hdmi.content].push('HDMI');
+  if (M.deck.on) on[M.deck.content].push('SDI');
   $$('#view button').forEach(b => { b.textContent = T(NAMES[b.dataset.v]) + (on[b.dataset.v].length ? ` (${on[b.dataset.v].join(', ')})` : ''); });
 }
 $('#o-voice input').onchange = e => {
@@ -284,10 +288,13 @@ $('#o-voice input').onchange = e => {
 };
 $('#o-ndi input').onchange = e => send('ndi', {on: e.target.checked});
 $('#o-ndi select').onchange = e => { send('ndi', {content: e.target.value}); e.target.blur(); };
+const WAYS = {two: 'Key e fill', external: 'Key e fill', chroma: 'Chroma', internal: 'Sobre o vídeo'};
+$('#o-deck input').onchange = e => send('deck', {on: e.target.checked});
+$('#o-deck select').onchange = e => { send('deck', {content: e.target.value}); e.target.blur(); };
 $('#o-web input').onchange = e => send('web', {on: e.target.checked});
 
 /* ---------- sound desk ---------- */
-const OUTS = [['card', 'Placa de som'], ['ndi', 'NDI'], ['hdmi', 'HDMI'], ['web', 'Página web']];
+const OUTS = [['card', 'Placa de som'], ['ndi', 'NDI'], ['hdmi', 'HDMI'], ['deck', 'Blackmagic'], ['web', 'Página web']];
 const FROM = {master: 'Master', input: 'Entrada', voice: 'Tradutor'};
 const held = new Set(), later = {};
 const soon = (key, fn) => { clearTimeout(later[key]); later[key] = setTimeout(fn, 40); };
@@ -337,7 +344,7 @@ function desk() {
         const o = X()[k], m = S.machine;
         x.paint(); pressed(on, o.on); on.textContent = T(o.on ? 'Ligada' : 'Desligada'); refill(src, FROM, o.src);
         if (dev) refill(dev, Object.fromEntries([['', k === 'card' ? 'Saída predefinida do Windows' : 'Escolher…'], ...lists.outputs.map(d => [d.name, d.name])]), o.device);
-        const why = S.cards[k] || (!o.on ? '' : k === 'ndi' && !m.ndi.on ? 'Liga o NDI no Direto.' : k === 'web' && !m.web.on ? 'Liga a página web no Direto.' : k === 'hdmi' && !o.device ? 'Escolhe a saída de som do ecrã.' : o.src === 'voice' && !m.voice.on ? 'A voz está desligada.' : '');
+        const why = S.cards[k] || (!o.on ? '' : k === 'ndi' && !m.ndi.on ? 'Liga o NDI no Direto.' : k === 'web' && !m.web.on ? 'Liga a página web no Direto.' : k === 'deck' && !m.deck.on ? 'Liga o Blackmagic no Direto.' : k === 'hdmi' && !o.device ? 'Escolhe a saída de som do ecrã.' : o.src === 'voice' && !m.voice.on ? 'A voz está desligada.' : '');
         note.className = why ? 'bad' : ''; note.textContent = T(why || (k === 'web' && o.on ? (S.web.hearers === 1 ? '1 a ouvir' : '{n} a ouvir') : ''), {n: S.web.hearers});
         x.root.classList.toggle('off', !o.on || !!why);
       });
@@ -437,7 +444,7 @@ function category(name) { cat = name; if (!$('#definicoes').classList.contains('
 const svg = d => { const x = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), q = document.createElementNS('http://www.w3.org/2000/svg', 'path'); x.setAttribute('viewBox', '0 0 24 24'); x.setAttribute('aria-hidden', 'true'); q.setAttribute('d', d); x.append(q); return x; };
 function settings(force) {
   if (!S || !$('#definicoes').classList.contains('on')) return;
-  const box = $('#settings'), M = S.machine, key = JSON.stringify([cat, {...M, mix: 0, listen: 0}, S.event.id, S.event.mode, S.event.clearAfter, S.event.name, S.state, S.source, S.web.msg, S.ndi.msg, S.events.length, S.engine.state, S.langs, S.voice.ready, S.pack.state, S.pack.id, hdmiOn]);
+  const box = $('#settings'), M = S.machine, key = JSON.stringify([cat, {...M, mix: 0, listen: 0}, S.event.id, S.event.mode, S.event.clearAfter, S.event.name, S.state, S.source, S.web.msg, S.ndi.msg, {...S.deck, up: {...S.deck.up, late: 0}}, S.events.length, S.engine.state, S.langs, S.voice.ready, S.pack.state, S.pack.id, hdmiOn]);
   if (!force && (key === settingsKey || box.contains(document.activeElement) && document.activeElement.type === 'text')) return;
   settingsKey = key;
   $('#cats').replaceChildren(...CATS.map(([id, t]) => { const b = el('button', {onclick: () => category(id)}, svg(ICON[id]), el('span', {textContent: T(t)})); if (id === cat) b.setAttribute('aria-current', 'page'); return b; }));
@@ -477,8 +484,29 @@ function settings(force) {
       part(h('Limpar depois de um silêncio'), el('div', {className: 'chans'}, ...[[3, '3 s'], [6, '6 s'], [10, '10 s'], [20, '20 s'], [0, 'Nunca']].map(([v, t]) => el('button', {textContent: T(t), 'aria-pressed': S.event.clearAfter === v, onclick: () => send('event', {clearAfter: v})}))), hint('O tempo que a última legenda fica no ecrã depois de a pessoa se calar.'))],
     saidas: () => {
       const mon = target(), addr = (t, u) => el('div', {className: 'addr'}, el('span', {textContent: T(t)}), el('code', {textContent: u}), el('button', {textContent: T('Copiar'), onclick: () => copy(u)})), base = webUrls()[0], setKey = c => { M.hdmi.key = c; document.documentElement.style.setProperty('--key', c); send('hdmi', {key: c}); if (hdmiOn) hdmi(true); };
+      const D = S.deck, d = M.deck, go = m => send('deck', m), outs = D.cards.filter(c => c.out && c.active), again = el('div', {}, el('button', {textContent: T('Procurar de novo'), onclick: () => go({refresh: true})}));
+      const way = (id, t, sub, can) => tile(d.way === id, t, sub, () => go({way: id}), !can && d.way !== id);
+      const blackmagic = () => {
+        if (!D.cards.length) return el('section', {id: 'blackmagic'}, h('Blackmagic'), hint(D.driver ? 'Nenhuma placa encontrada. Liga a DeckLink ou UltraStudio e procura de novo.' : 'Para usar uma DeckLink ou UltraStudio, instala o Desktop Video da Blackmagic e procura de novo.'), again);
+        const can = c => c.out && c.active && (d.way !== 'external' || c.external) && (d.way !== 'internal' || c.internal);
+        const pick = (c, role, t) => el('button', {textContent: T(t), 'aria-pressed': d[role] === c.id, disabled: !can(c), onclick: () => go({[role]: c.id})});
+        const at = D.cards.find(c => c.id === d.fill), colour = c => go({color: c});
+        return el('section', {id: 'blackmagic'}, h('Blackmagic'),
+          tiles(way('two', 'Key e fill em duas saídas', 'Escolhes qual é o fill e qual é o key', outs.length > 1), way('external', 'Key e fill da placa', 'A placa separa os dois sozinha', outs.some(c => c.external)),
+            way('chroma', 'Chroma numa saída', 'Um só cabo, com cor de fundo', outs.length), way('internal', 'Sobre o vídeo que entra', 'Um só cabo, com as legendas já no programa', outs.some(c => c.internal))),
+          el('div', {className: 'ports'}, ...D.cards.map(c => el('div', {className: (can(c) && (d.fill === c.id || d.way === 'two' && d.key === c.id) ? 'on' : '') + (can(c) ? '' : ' no')}, el('span', {}, el('b', {textContent: c.name}), el('small', {textContent: T(!c.active ? 'Desativada no Desktop Video Setup' : c.in && c.out ? 'Entrada e saída' : c.out ? 'Só saída' : 'Só entrada')})),
+            c.out ? el('div', {className: 'chans'}, ...(d.way === 'two' ? [pick(c, 'fill', 'Fill'), pick(c, 'key', 'Key')] : [pick(c, 'fill', 'Usar')])) : null))),
+          row('Formato', sel(Object.fromEntries(Object.entries(D.modes).filter(([k]) => k === d.mode || !at || at.modes.includes(k))), d.mode, v => go({mode: v}))),
+          d.way === 'chroma' ? row('Cor de fundo', el('div', {className: 'swatches'}, ...[['#00B140', 'Verde'], ['#0047BB', 'Azul'], ['#000000', 'Preto']].map(([c, t]) => el('button', {style: 'background:' + c, title: T(t), 'aria-label': T(t), 'aria-pressed': d.color.toUpperCase() === c, onclick: () => colour(c)})), el('input', {type: 'color', value: d.color, 'aria-label': T('Cor de fundo'), onchange: e => colour(e.target.value)}))) : null,
+          D.msg ? status('bad', D.msg) : d.on && 'together' in D.up ? status('ok', D.up.reference ? 'No ar, com referência (genlock).' : 'No ar, sem referência (genlock).') : null,
+          d.on && D.up.together === false ? hint('Estas duas saídas não arrancam em conjunto: o key pode ficar uma imagem ao lado do fill. Usa duas saídas da mesma placa, se puderes.') : null,
+          hint('O formato tem de ser igual ao da mesa de mistura.'),
+          hint({two: 'Na ATEM, usa as duas entradas como Fill e Key num Linear Key ou num Downstream Key e liga “Pre Multiplied Key”.', external: 'O fill e o key saem em dois conectores do mesmo par. Na Duo 2 e na Quad 2, junta antes esses conectores no Desktop Video Setup. Na ATEM, liga “Pre Multiplied Key”.',
+            chroma: 'Usa contorno sólido, sem sombra e com a caixa a 100%: transparências deixam restos da cor.', internal: 'Liga o programa à entrada da placa. Na saída sai o mesmo vídeo com as legendas por cima.'}[d.way] || ''), again);
+      };
       return [part(h('HDMI'), monitors.length ? el('div', {className: 'screens'}, ...monitors.map(m => { const [w, t] = m.size.split(' × ').map(Number); return el('button', {className: 'screen', 'aria-pressed': m.id === mon?.id, style: `aspect-ratio:${w}/${t}`, onclick: () => { M.hdmi.monitor = m.id; send('hdmi', {monitor: m.id}); if (hdmiOn) hdmi(true); }}, el('b', {textContent: m.number}), el('small', {textContent: m.size}), m.primary ? el('small', {textContent: T('Principal')}) : null); })) : hint('Nenhum ecrã extra ligado'),
           row('Cor de fundo', el('div', {className: 'swatches'}, ...[['#00B140', 'Verde'], ['#0047BB', 'Azul'], ['#000000', 'Preto']].map(([c, t]) => el('button', {style: 'background:' + c, title: T(t), 'aria-label': T(t), 'aria-pressed': M.hdmi.key.toUpperCase() === c, onclick: () => setKey(c)})), el('input', {type: 'color', value: M.hdmi.key, 'aria-label': T('Cor de fundo'), onchange: e => setKey(e.target.value)}))), hint('Para sair do ecrã inteiro também podes carregar em Esc nesse ecrã.')),
+        blackmagic(),
         part(h('NDI'), row('Nome na rede', text(M.ndi.name, v => send('ndi', {name: v}))), S.ndi.msg ? status('bad', S.ndi.msg) : null, hint('1920 × 1080, 25 imagens por segundo, com transparência e com o som que escolheres na Mesa.')),
         part(h('Página web'), row('Placa de rede', sel(Object.fromEntries([['0.0.0.0', 'Todas'], ...lists.ips.map(i => [i, i === '127.0.0.1' ? 'Só neste computador' : i])]), M.web.ip, v => send('web', {ip: v}))), row('Porta', text(M.web.port, v => /^\d+$/.test(v) ? send('web', {port: +v}) : notice('A porta é um número.'), false, 's')),
           S.web.msg ? status('bad', S.web.msg) : null, ...Object.keys(NAMES).map(k => addr(NAMES[k], base + k)), addr('Legendas com som', base + 'original?som'), addr('Só o som, para telemóveis', base.replace('legendas/', 'som')),
@@ -538,7 +566,7 @@ const STEPS = [
   ['Acerta o volume', 'No Direto, pede a alguém que fale ao microfone e ajusta o volume de entrada. Os VUs devem andar no amarelo nas partes mais altas, sem chegar ao vermelho. Com “Ouvir” confirmas o som.'],
   ['Escolhe as línguas', 'Por cima da transcrição, escolhe a língua falada e a da tradução. As setas trocam uma pela outra, mesmo ao vivo.'],
   ['Prepara o aspeto e os nomes', 'Em Aspeto escolhes letra, cores e posição. Em Termos juntas os nomes dos oradores, para saírem bem escritos.'],
-  ['Liga as saídas', 'NDI para o vMix ou a mesa, página web para um Web Browser, HDMI com cor de chroma, e Voz para ouvir a tradução. As saídas de imagem mostram o original, a tradução ou ambos.'],
+  ['Liga as saídas', 'NDI para o vMix ou a mesa, página web para um Web Browser, HDMI com cor de chroma, Blackmagic com key e fill, e Voz para ouvir a tradução. As saídas de imagem mostram o original, a tradução ou ambos.'],
   ['Acerta a mesa de som', 'Na Mesa misturas a entrada e o tradutor, e escolhes o que vai para cada saída e com que volume. A escuta é só para ti.'],
   ['Entra ao vivo', 'A barra fica vermelha e a entrada de áudio bloqueada. Usa “Esconder legendas” (E) e “Limpar” (L) quando precisares.'],
   ['Guarda a transcrição', 'No fim, em Transcrições, guarda em TXT, Excel ou SRT.'],

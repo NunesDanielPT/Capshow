@@ -8,6 +8,7 @@ Live captions and translation for events on Windows. Speech from the sound desk,
 
 - **Audio:** sound card, Dante Virtual Soundcard, or a stream (SRT, RTMP, RTSP, UDP, HTTPS and pages such as YouTube). Locked while live.
 - **Sound desk:** input, translator and master channels with faders, mutes and meters. Each output (sound card, NDI, HDMI, web page) gets the master, only the input or only the translator, at its own level. The operator listens to any of them without touching the outputs. Optional ducking lowers the input while the translator speaks.
+- **Blackmagic output:** finds DeckLink and UltraStudio cards and lists their connectors. Key and fill on two outputs you choose, key and fill split by the card, chroma on a single output, or captions over the incoming video. 720p, 1080i, 1080p and 2160p, with the desk's sound on the SDI. Needs Blackmagic Desktop Video 12 or later.
 - **Sound on phones:** `/som` on the web page lets people in the room hear the translation on their own headphones.
 - **Spoken translation:** an artificial voice reads each translation in Portuguese, English, French or German (optional download).
 - **More languages:** Spanish, French, German, Italian, Dutch, Polish, Romanian, Swedish, Ukrainian and Russian, downloaded from Settings with a live log.

@@ -14,6 +14,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 
 import audio
+import deck
 import i18n
 import langs
 import mixer
@@ -66,6 +67,8 @@ class App:
         self.desk = mixer.Mixer(self.set)
         self.desk.start()
         self.cards, self.card_msg = {}, {"card": "", "hdmi": ""}
+        self.deck_closing = False
+        self.deck, self.deck_opts, self.deck_msg, self.deck_up, self.deck_info = None, None, "", {}, dict(driver=True, cards=[])
         self.hearers = {}  # browser listeners: queue -> quality
         self.heard = []
         i18n.current[0] = self.set.machine["ui"] or "pt"
@@ -286,6 +289,7 @@ class App:
                 sp = [self.speaker(o["device"], done)]
                 self.cards[name] = sp[0]
                 self.desk.route(name, sp[0].push)
+        self.apply_deck()
         self.desk.route("ndi", self.ndi.sound if self.ndi and m["ndi"]["on"] else None)
         loop = asyncio.get_running_loop()
         self.desk.route("web", (lambda b: loop.call_soon_threadsafe(self.on_web_sound, b)) if m["web"]["on"] and self.web else None)
@@ -565,6 +569,8 @@ class App:
                 self.to_outs(c, self.sent[c])
                 if self.ndi and self.set.machine["ndi"]["content"] == c:
                     await asyncio.to_thread(self.ndi.show, await asyncio.to_thread(render.frame, d))
+                if self.deck and self.set.machine["deck"]["content"] == c:
+                    self.deck.show(d)
             if any(k.startswith("amostra-") and v for k, v in self.outs.items()):
                 for c in CONTENTS:
                     if self.outs.get("amostra-" + c):
@@ -602,6 +608,77 @@ class App:
             self.ndi.start()
         if self.ndi:
             self.ndi.show(render.frame(self.drawn.get(n["content"])))
+
+    async def find_decks(self):
+        """Which Blackmagic cards are there, and a sensible first choice for whoever never chose."""
+        self.deck_info = await asyncio.to_thread(deck.cards)
+        d, outs = self.set.machine["deck"], [c for c in self.deck_info["cards"] if c["out"] and c["active"]]
+        if outs and not d["fill"]:
+            best = next((c for c in outs if c["external"]), outs[0])
+            d.update(fill=best["id"], way="external" if best["external"] else "two" if len(outs) > 1 else "chroma")
+        ids = [c["id"] for c in outs if c["id"] != d["fill"]]
+        if d["way"] == "two" and ids and d["key"] in ("", d["fill"]):
+            d["key"] = ids[0]
+
+    def apply_deck(self):
+        d, sound = self.set.machine["deck"], self.set.machine["mix"]["deck"]["on"]
+        opts = None
+        if d["on"] and d["fill"]:
+            opts = dict(fill=d["fill"], mode=d["mode"])
+            opts.update(dict(key=d["key"]) if d["way"] == "two" else dict(way=d["way"]))
+            if d["way"] == "chroma":
+                opts["color"] = d["color"][1:]
+            # Sound stays open, silent or not, so the desk can change it without a black frame.
+            # Over incoming video it would replace the programme's own sound: only when asked.
+            if d["way"] != "internal" or sound:
+                opts["audio"] = 1
+        if self.deck and (opts != self.deck_opts):
+            old, self.deck, self.deck_closing = self.deck, None, True
+
+            async def change():  # captions go on while the card lets go
+                await asyncio.to_thread(old.close)
+                self.deck_closing = False
+                self.apply_deck()
+                self.push_state()
+            asyncio.create_task(change())
+        if not d["on"]:
+            self.deck_msg, self.deck_up = "", {}
+        elif not opts:
+            self.deck_msg = tr("Nenhuma placa Blackmagic encontrada.") if self.deck_info["driver"] else tr("Falta o Desktop Video da Blackmagic neste computador.")
+        elif not self.deck and not self.deck_closing:
+            loop = asyncio.get_running_loop()
+            try:
+                self.deck = deck.Deck(opts, lambda who, m: loop.call_soon_threadsafe(self.on_deck, who, m))
+                self.deck.show(self.drawn.get(d["content"]))
+            except OSError as e:
+                print("deck:", repr(e), flush=True)
+                self.deck_msg = tr("A saída Blackmagic não arrancou.")
+        self.deck_opts = opts
+        self.desk.route("deck", self.deck.sound if self.deck and sound else None)
+
+    DECK_WHY = {"driver": "Falta o Desktop Video da Blackmagic neste computador.", "gone": "A placa escolhida não está ligada.", "output": "{x} não tem saída de vídeo disponível.",
+                "mode": "{x} não aceita este formato.", "keymode": "{x} não faz key neste formato.", "keyer": "{x} não faz key sozinha.", "busy": "{x} está a ser usada por outro programa.",
+                "stopped": "{x} parou de responder. A tentar de novo."}
+
+    def on_deck(self, who, m):
+        if who is not self.deck:
+            return
+        was = (self.deck_msg, dict(self.deck_up))
+        if m["event"] in ("ready", "going"):
+            self.deck_msg = ""
+            self.deck_up = dict(together=m["together"], reference=m["reference"], late=m["late"])
+        elif m["event"] == "error":
+            self.deck_msg = tr(self.DECK_WHY.get(m["why"], "A saída Blackmagic fechou. A tentar de novo."), x=m.get("what", ""))
+        elif m["event"] == "end":
+            self.desk.route("deck", None)
+            self.deck, self.deck_up = None, {}
+            self.deck_msg = self.deck_msg or tr("A saída Blackmagic fechou. A tentar de novo.")
+            # Someone may plug the card back in, or close the program that holds it.
+            asyncio.get_running_loop().call_later(4, self.apply_deck)
+        if was != (self.deck_msg, self.deck_up):
+            if self.deck_msg != was[0]:
+                print("deck:", self.deck_msg or "on air", flush=True)
+            self.push_state()
 
     async def apply_web(self):
         w = self.set.machine["web"]
@@ -667,7 +744,8 @@ class App:
                     source=dict(ok=self.src_ok, msg=self.src_msg, silent=self.silent, testing=self.test_stream),
                     listen=dict(on=bool(self.ear), msg=self.ear_msg), version=VERSION, update=self.update, pack=self.pack,
                     voice=dict(state=self.mouth_state, msg=self.mouth_msg, ready=langs.voice_ready() or FAKE, speaks=list(langs.SPOKEN)),
-                    langs=dict(installed=langs.installed() if not FAKE else list(langs.TAG), all=list(langs.TAG)), ndi=dict(msg=self.ndi_msg), web=dict(msg=self.web_msg, viewers=self.viewers, hearers=len(self.hearers), ok=bool(self.web)), cards=self.card_msg)
+                    langs=dict(installed=langs.installed() if not FAKE else list(langs.TAG), all=list(langs.TAG)), ndi=dict(msg=self.ndi_msg), web=dict(msg=self.web_msg, viewers=self.viewers, hearers=len(self.hearers), ok=bool(self.web)), cards=self.card_msg,
+                    deck=dict(msg=self.deck_msg, up=self.deck_up, modes={k: v[0] for k, v in deck.MODES.items()}, **self.deck_info))
 
     def tell(self, msg):
         data = json.dumps(msg, ensure_ascii=False)
@@ -780,6 +858,24 @@ class App:
                 n["content"] = m["content"]
             self.apply_ndi()
             self.apply_mix()
+        elif c == "deck":
+            d = M["deck"]
+            for k, allowed in (("content", CONTENTS), ("mode", deck.MODES), ("way", ("two", "external", "internal", "chroma"))):
+                if m.get(k) in allowed:
+                    d[k] = m[k]
+            if re.fullmatch(r"#[0-9a-fA-F]{6}", m.get("color", "")):
+                d["color"] = m["color"]
+            for k, other in (("fill", "key"), ("key", "fill")):
+                if k in m:
+                    if str(m[k]) == d[other]:  # the same connector cannot be both: swap them
+                        d[other] = d[k]
+                    d[k] = str(m[k])
+            d["on"] = bool(m.get("on", d["on"]))
+            if m.get("refresh") or m.get("on") or "way" in m:
+                await self.find_decks()
+            self.apply_deck()
+            if self.deck and "content" in m:
+                self.deck.show(self.drawn.get(d["content"]))
         elif c == "web":
             w = M["web"]
             port = int(m.get("port", w["port"]))
@@ -1003,6 +1099,7 @@ async def main():
     try:
         app.apply_ndi()
         await app.apply_web()
+        await app.find_decks()
         app.apply_mix()
         app.apply_voice()
         app.apply_mix()
