@@ -1,0 +1,4 @@
+transformers==5.27.1
+accelerate
+av
+numpy

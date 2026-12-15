@@ -1,0 +1,9 @@
+__pycache__/
+engine-bench/.venv/
+engine-bench/ferramentas/
+engine-bench/modelos/
+engine-bench/resultados/
+engine-bench/audio/**/*
+!engine-bench/audio/pt/
+!engine-bench/audio/en/
+!engine-bench/audio/**/.gitkeep

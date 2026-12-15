@@ -1,0 +1,39 @@
+name: engine-bench
+# Installs the bench on a clean Windows and runs the real models on CPU.
+# It checks that they load and transcribe. Delay and memory only count on a GPU.
+on:
+  push:
+    paths: ["engine-bench/**", ".github/workflows/engine-bench.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CAPSHOW_CPU: "1"
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: cmd
+        working-directory: engine-bench
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: call 1-instalar.bat < nul
+      - name: Make test audio
+        run: |
+          ferramentas\uv.exe pip install --python .venv piper-tts
+          .venv\Scripts\python.exe ci\make_audio.py
+      - name: Run bench
+        run: call 2-testar.bat --cpu --minutos 0.5 < nul
+      - name: Recalculate
+        run: call 3-recalcular.bat < nul
+      - name: Check text
+        run: .venv\Scripts\python.exe ci\check.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resultados
+          path: engine-bench/resultados
