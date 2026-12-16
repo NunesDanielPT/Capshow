@@ -50,6 +50,7 @@ class Uplink(threading.Thread):
         self.session, self.rows, self.shown = dict(t="session", live=False), {}, True
         self.out, self.ws, self.welcome = None, None, None
         # "both" keeps what was said (floor) and the translation apart, so each phone picks one.
+        self.voice, self.encoders = True, {}
         self.want_sound, self.blocks, self.sound_tasks, self.state = False, {}, {}, {}
 
     # ---------- called from the app ----------
@@ -98,10 +99,10 @@ class Uplink(threading.Thread):
         """From the desk, every 20 ms: one block, or the pair (floor, translation)."""
         self.call(self.hear, block)
 
-    def set_sound(self, mode):
-        """False, "one" or "both"."""
+    def set_sound(self, mode, voice=True):
+        """False, "one" or "both". Without a voice there is no translation to hear, so none is sent."""
         def do():
-            self.want_sound = mode
+            self.want_sound, self.voice = mode, voice or mode == "one"
             self.apply_sound()
         self.call(do)
 
@@ -154,6 +155,7 @@ class Uplink(threading.Thread):
                         msg = tr("Sem ligação à plataforma. A tentar de novo.")
                     finally:
                         self.out = None
+                        self.encoders = {}
                         await self.stop_sound()
                     self.tell(state="erro", msg=msg, people=None)
                     wait = 1 if time.monotonic() - began > 20 else min(wait * 2, 10)
@@ -184,7 +186,8 @@ class Uplink(threading.Thread):
 
             async def pump():
                 while True:
-                    await ws.send_str(json.dumps(await self.out.get(), ensure_ascii=False))
+                    x = await self.out.get()
+                    await (ws.send_bytes(x) if isinstance(x, bytes) else ws.send_str(json.dumps(x, ensure_ascii=False)))
             task = asyncio.create_task(pump())
             try:
                 async for m in ws:
@@ -199,9 +202,36 @@ class Uplink(threading.Thread):
             finally:
                 task.cancel()
 
-    # ---------- sound, by WebRTC (WHIP) ----------
+    # ---------- sound ----------
+    @property
+    def inline(self):
+        """The platform takes the sound on this same connection: no other server, no open ports."""
+        return self.out is not None and self.welcome.get("sound") == "ws"
+
+    def pack(self, name, a):
+        """Opus, mono, 60 ms at a time: one byte for the sound (1 floor, 0 translation) and the packet."""
+        import av
+        if name not in self.encoders:
+            c = av.CodecContext.create("libopus", "w")
+            c.sample_rate, c.layout, c.format, c.bit_rate, c.options = 48000, "mono", "s16", 40000, {"application": "audio", "frame_duration": "60"}
+            self.encoders[name] = dict(c=c, parts=[], at=0)
+        e = self.encoders[name]
+        e["parts"].append(a.mean(axis=1))
+        if len(e["parts"]) < 3:
+            return
+        f = av.AudioFrame.from_ndarray((np.clip(np.concatenate(e["parts"]), -1, 1) * 32767).astype(np.int16)[None], format="s16", layout="mono")
+        f.sample_rate, f.pts = 48000, e["at"]
+        e["parts"], e["at"] = [], e["at"] + f.samples
+        for p in e["c"].encode(f):
+            if self.out.qsize() < 60:  # a slow network loses sound, never captions
+                self.out.put_nowait(bytes([name == "floor"]) + bytes(p))
+
     def hear(self, block):
         for name, a in zip(("floor", "main"), block) if isinstance(block, list) else (("main", block),):
+            if self.inline:
+                if self.want_sound and (name == "floor" or self.voice):
+                    self.pack(name, a)
+                continue
             q = self.blocks.get(name)
             if q is not None:
                 if q.qsize() > 10:  # never let delay build up
@@ -211,7 +241,7 @@ class Uplink(threading.Thread):
 
     def apply_sound(self):
         want = set()
-        if self.want_sound and self.out is not None:
+        if self.want_sound and self.out is not None and not self.inline:  # otherwise by WebRTC (WHIP)
             want = {"main", "floor"} if self.want_sound == "both" and self.welcome.get("whipFloor") else {"main"}
         for name in want - set(self.sound_tasks):
             self.sound_tasks[name] = asyncio.ensure_future(self.send_sound(name))
@@ -231,7 +261,9 @@ class Uplink(threading.Thread):
         """One state for the operator: good only when every sound arrives."""
         now = [self.state.get(n, ("", "")) for n in self.sound_tasks]
         bad = next((w for x, w in now if x == "erro"), None)
-        if self.out is None or not now:
+        if self.inline:
+            self.tell(sound="ligado" if self.want_sound else "", why="")
+        elif self.out is None or not now:
             self.tell(sound="", why="")
         elif bad is not None:
             self.tell(sound="erro", why=bad)

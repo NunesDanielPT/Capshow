@@ -17,7 +17,8 @@ KEY = "chave-de-teste"
 class Platform:
     def __init__(self):
         self.got, self.phrases, self.sessions, self.sound, self.ws, self.pcs = [], {}, [], [], None, {}
-        self.deleted, self.floor, self.split = 0, [], True
+        self.deleted, self.floor, self.split, self.inline = 0, [], True, False
+        self.decoders = {}
 
     def allowed(self, r):
         if r.headers.get("Authorization") != "Bearer " + KEY:
@@ -31,9 +32,12 @@ class Platform:
         await ws.prepare(r)
         hello = await ws.receive_json()
         assert hello["t"] == "hello" and hello["v"] == 1
-        await ws.send_json(dict(t="welcome", v=1, name="Sala 1", **(dict(whipFloor=f"/api/{r.match_info['room']}/floor/whip") if self.split else {})))
+        await ws.send_json(dict(t="welcome", v=1, name="Sala 1", **(dict(sound="ws") if self.inline else dict(whipFloor=f"/api/{r.match_info['room']}/floor/whip") if self.split else {})))
         await ws.send_json(dict(t="people", n=12))
         async for m in ws:
+            if isinstance(m.data, bytes):
+                self.unpack(m.data)
+                continue
             d = json.loads(m.data)
             self.got.append(d)
             if d["t"] == "phrase":
@@ -41,6 +45,18 @@ class Platform:
             if d["t"] == "session":
                 self.sessions.append(d)
         return ws
+
+    def unpack(self, b):
+        """Sound on the same connection: one byte (1 floor, 0 translation) and an Opus packet."""
+        import av
+        if b[0] not in self.decoders:
+            self.decoders[b[0]] = av.CodecContext.create("libopus", "r")
+            self.decoders[b[0]].sample_rate = 48000
+            self.decoders[b[0]].layout = "mono"
+        for f in self.decoders[b[0]].decode(av.Packet(b[1:])):
+            a = f.to_ndarray().reshape(-1)
+            a = (a * 32768 if a.dtype.kind == "f" else a).astype(float)
+            (self.floor if b[0] else self.sound).append((time.time(), 0, a))
 
     async def whip(self, r):
         self.allowed(r)

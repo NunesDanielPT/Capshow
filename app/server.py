@@ -310,7 +310,7 @@ class App:
 
         self.desk.route("room", self.up.sound if self.up and m["room"]["on"] else None)
         if self.up:
-            self.up.set_sound(m["room"]["on"] and ("both" if m["room"]["src"] == "both" else "one"))
+            self.up.set_sound(m["room"]["on"] and ("both" if m["room"]["src"] == "both" else "one"), self.set.machine["voice"]["on"])
 
     # ---------- event platform ----------
     def when(self, t):

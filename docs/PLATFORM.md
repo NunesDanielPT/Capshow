@@ -50,7 +50,20 @@ First, CAPSHOW says `{"t":"hello","v":1,"app":"CAPSHOW","version":"0.6.0"}`. Wit
 | `{"t":"people","n":120}` | How many are following, shown to the operator |
 | `{"t":"error","text":"..."}` | Shown to the operator. CAPSHOW then retries |
 
-## Sound: WHIP at `ADDRESS/whip`
+## Sound on the same WebSocket (0.7.0 or later)
+
+The simplest way: nothing else to install and no ports to open. If `welcome` has `"sound": "ws"`, CAPSHOW sends binary messages on the same connection:
+
+| Byte 0 | The rest |
+|---|---|
+| `1` floor, `0` translation | One Opus packet: 48 kHz, mono, 60 ms, about 40 kbit/s |
+
+- About 17 messages a second for each sound. There is no sequence number: the connection already keeps the order.
+- The floor is never lowered while the translator speaks. Without an artificial voice in CAPSHOW, no translation is sent.
+- If the operator picks a single sound (translator, input, or both mixed), it goes as translation.
+- `"sound": "ws"` takes priority over `whip` and `whipFloor`.
+
+## Or sound by WebRTC: WHIP at `ADDRESS/whip`
 
 Standard WebRTC ingest (WHIP, RFC 9725): `POST` with the SDP offer, `201` with the answer and a `Location`, `DELETE` on that address at the end. Opus, 48 kHz stereo, send only. No trickle ICE.
 
