@@ -352,7 +352,7 @@ function desk() {
       x.top.append(src, T('O que envia')); x.foot.append(on, ...(dev ? [dev] : []), note);
       all.push(() => {
         const o = X()[k], m = S.machine;
-        x.paint(); pressed(on, o.on); on.textContent = T(o.on ? 'Ligada' : 'Desligada'); refill(src, k === 'room' ? [['both', 'Floor e tradutor'], ...FROM] : FROM, o.src);
+        x.paint(); pressed(on, o.on); on.textContent = T(o.on ? 'Ligada' : 'Desligada'); refill(src, k === 'room' ? {both: 'Floor e tradutor', ...FROM} : FROM, o.src);
         if (dev) refill(dev, Object.fromEntries([['', k === 'card' ? 'Saída predefinida do Windows' : 'Escolher…'], ...lists.outputs.map(d => [d.name, d.name])]), o.device);
         const why = S.cards[k] || (!o.on ? '' : k === 'ndi' && !m.ndi.on ? 'Liga o NDI no Direto.' : k === 'web' && !m.web.on ? 'Liga a página web no Direto.' : k === 'room' && !m.room.on ? 'Liga a Plataforma no Direto.' : k === 'room' && S.room.why ? S.room.why : k === 'deck' && !m.deck.on ? 'Liga o Blackmagic no Direto.' : k === 'hdmi' && !o.device ? 'Escolhe a saída de som do ecrã.' : (o.src === 'voice' || o.src === 'both') && !m.voice.on ? 'A voz está desligada.' : '');
         note.className = why ? 'bad' : ''; note.textContent = T(why || (k === 'web' && o.on ? (S.web.hearers === 1 ? '1 a ouvir' : '{n} a ouvir') : ''), {n: S.web.hearers});

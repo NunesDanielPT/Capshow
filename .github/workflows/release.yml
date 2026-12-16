@@ -95,6 +95,14 @@ jobs:
           $env:CAPSHOW_DECK = "$PWD\dist\deck\capdeck-fake.exe"
           & "$env:APPDIR\.venv\Scripts\python.exe" tests\deck.py "$env:APPDIR\app" dist\sdi
           if ($LASTEXITCODE) { exit 1 }
+      - name: Every tab opens, complete and without errors
+        timeout-minutes: 5
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          & "$env:APPDIR\ferramentas\uv.exe" pip install --python "$env:APPDIR\.venv\Scripts\python.exe" -q playwright
+          & "$env:APPDIR\.venv\Scripts\python.exe" tests\ui.py "$env:APPDIR\app"
+          if ($LASTEXITCODE) { exit 1 }
       - name: Event platform, with the internet failing halfway
         timeout-minutes: 4
         env:
