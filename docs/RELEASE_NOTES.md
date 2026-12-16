@@ -1,6 +1,4 @@
-- Event platform: the floor and the translation now travel on the same connection as the captions. No sound server and no router ports needed
-- Each person hears the original or the translation, according to the language they pick
-
-The platform has to take sound this way too: HAVEIT does, from the version that asks for it. Others keep working as before.
+- Event platform: changing language in the middle of a session now tells the platform at once, so each phone switches between the original sound and the translation
+- The phrase being said when the language changes is still translated to the previous language
 
 Update from ShowKit or from the yellow button in the app. Nothing already downloaded is downloaded again.

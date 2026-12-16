@@ -68,6 +68,13 @@ class Uplink(threading.Thread):
                 self.post(r)
         self.call(do)
 
+    def change(self, session):
+        """Another language in the middle of a session: the platform decides again what the floor is."""
+        def do():
+            self.session = dict(session, t="session", live=True)
+            self.post(self.session)
+        self.call(do)
+
     def end(self):
         def do():
             self.session = dict(self.session, live=False)

@@ -321,11 +321,13 @@ class App:
         d = dict(t="phrase", session=self.script.id, id=row["id"], at=self.when(row["t0"]), end=self.when(row["t1"]), lang=row["lang"], text=row["text"])
         return {**d, "tr": row["tr"], "to": row["to"]} if row.get("tr") else d
 
+    def session(self):
+        e = self.set.event
+        return dict(id=self.script.id, event=e["name"], lang=e["lang"], target=e["target"] if e["translate"] else "", start=self.when(0))
+
     def room_session(self):
         if self.up and self.script:
-            e = self.set.event
-            self.up.begin(dict(id=self.script.id, event=e["name"], lang=e["lang"], target=e["target"] if e["translate"] else "", start=self.when(0)),
-                          [self.for_room(r) for r in self.rows[-uplink.KEEP:]])
+            self.up.begin(self.session(), [self.for_room(r) for r in self.rows[-uplink.KEEP:]])
 
     def apply_room(self):
         r = self.set.machine["room"]
@@ -991,6 +993,8 @@ class App:
             if "terms" in m:
                 e["terms"] = [[str(a).strip()[:100], str(b).strip()[:100]] for a, b in m["terms"] if str(a).strip() and str(b).strip()][:500]
             self.config_engine()
+            if live and self.up and self.script and {"lang", "target", "translate"} & set(m):
+                self.up.change(self.session())
         elif c == "style":
             self.style(m["style"])
         elif c in ("new", "open", "delete"):

@@ -334,10 +334,13 @@ def main():
                 continue
             m = json.loads(body)
             if m["k"] == "config":
-                if any(m[x] != cfg[x] for x in ("lang", "mode")):
-                    cfg["next"] = {x: m[x] for x in ("lang", "mode")}
+                if any(m[x] != cfg.get("next", cfg)[x] for x in ("lang", "mode")):
+                    # The phrase being said ends in the old pair of languages.
+                    cfg["next"] = {x: m[x] for x in ("lang", "mode", "target")}
                     ver[0] += 1
-                cfg["translate"], cfg["target"] = m["translate"], m["target"]
+                else:
+                    cfg.get("next", cfg)["target"] = m["target"]
+                cfg["translate"] = m["translate"]
                 trans.jobs.put((None, "", m["lang"], m["target"]))  # load it before the first phrase
                 seg.set_terms(m["terms"])
             elif m["k"] == "start":
