@@ -45,11 +45,12 @@ class Uplink(threading.Thread):
     def __init__(self, url, key, version, status):
         super().__init__(daemon=True)
         self.url, self.key, self.version, self.status = url, key, version, status
-        self.info = dict(state="a ligar", msg="", name="", sound="", people=None)
+        self.info = dict(state="a ligar", msg="", name="", sound="", why="", people=None)
         self.loop = asyncio.new_event_loop()
         self.session, self.rows, self.shown = dict(t="session", live=False), {}, True
         self.out, self.ws, self.welcome = None, None, None
-        self.want_sound, self.blocks, self.sound_task = False, None, None
+        # "both" keeps what was said (floor) and the translation apart, so each phone picks one.
+        self.want_sound, self.blocks, self.sound_tasks, self.state = False, {}, {}, {}
 
     # ---------- called from the app ----------
     def call(self, fn, *a):
@@ -94,12 +95,13 @@ class Uplink(threading.Thread):
         self.call(do)
 
     def sound(self, block):
-        """From the desk, every 20 ms."""
+        """From the desk, every 20 ms: one block, or the pair (floor, translation)."""
         self.call(self.hear, block)
 
-    def set_sound(self, on):
+    def set_sound(self, mode):
+        """False, "one" or "both"."""
         def do():
-            self.want_sound = on
+            self.want_sound = mode
             self.apply_sound()
         self.call(do)
 
@@ -146,7 +148,7 @@ class Uplink(threading.Thread):
                     except Refused as e:
                         msg = str(e)
                     except aiohttp.WSServerHandshakeError as e:
-                        msg = {401: tr("A plataforma recusou a chave."), 403: tr("A plataforma recusou a chave."), 404: tr("Esta sala não existe na plataforma.")}.get(
+                        msg = {401: tr("A plataforma recusou a chave."), 403: tr("A plataforma recusou a chave."), 404: tr("A plataforma não encontra esta sala. Confirma o endereço e o “Websockets Support” no proxy do site.")}.get(
                             e.status, tr("A plataforma respondeu com o erro {n}.", n=e.status))
                     except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
                         msg = tr("Sem ligação à plataforma. A tentar de novo.")
@@ -199,47 +201,73 @@ class Uplink(threading.Thread):
 
     # ---------- sound, by WebRTC (WHIP) ----------
     def hear(self, block):
-        q = self.blocks
-        if q is not None:
-            if q.qsize() > 10:  # never let delay build up
-                while q.qsize() > 3:
-                    q.get_nowait()
-            q.put_nowait(block)
+        for name, a in zip(("floor", "main"), block) if isinstance(block, list) else (("main", block),):
+            q = self.blocks.get(name)
+            if q is not None:
+                if q.qsize() > 10:  # never let delay build up
+                    while q.qsize() > 3:
+                        q.get_nowait()
+                q.put_nowait(a)
 
     def apply_sound(self):
-        if self.want_sound and self.out is not None and not self.sound_task:
-            self.sound_task = asyncio.ensure_future(self.send_sound())
-        elif not self.want_sound and self.sound_task:
-            asyncio.ensure_future(self.stop_sound())
+        want = set()
+        if self.want_sound and self.out is not None:
+            want = {"main", "floor"} if self.want_sound == "both" and self.welcome.get("whipFloor") else {"main"}
+        for name in want - set(self.sound_tasks):
+            self.sound_tasks[name] = asyncio.ensure_future(self.send_sound(name))
+        if set(self.sound_tasks) - want:
+            asyncio.ensure_future(self.stop_sound(set(self.sound_tasks) - want))
+        self.sum_up()
 
-    async def stop_sound(self):
-        task, self.sound_task = self.sound_task, None
-        if task:
-            task.cancel()
-            await asyncio.wait([task], timeout=4)
-        self.tell(sound="")
+    async def stop_sound(self, names=None):
+        tasks = [self.sound_tasks.pop(n) for n in list(self.sound_tasks) if names is None or n in names]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=4)
+        self.sum_up()
 
-    async def send_sound(self):
+    def sum_up(self):
+        """One state for the operator: good only when every sound arrives."""
+        now = [self.state.get(n, ("", "")) for n in self.sound_tasks]
+        bad = next((w for x, w in now if x == "erro"), None)
+        if self.out is None or not now:
+            self.tell(sound="", why="")
+        elif bad is not None:
+            self.tell(sound="erro", why=bad)
+        else:
+            alone = self.want_sound == "both" and not self.welcome.get("whipFloor")
+            self.tell(sound="ligado" if all(x == "ligado" for x, _ in now) else "", why=tr("Esta plataforma só recebe o tradutor, sem o floor.") if alone else "")
+
+    def mark(self, name, state, why=""):
+        self.state[name] = (state, why)
+        self.sum_up()
+
+    async def send_sound(self, name):
         wait = 1
-        while True:
-            began = time.monotonic()
-            try:
-                await self.whip()
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                print("platform sound:", repr(e)[:300], flush=True)
-            self.tell(sound="erro")
-            wait = 1 if time.monotonic() - began > 20 else min(wait * 2, 10)
-            await asyncio.sleep(wait)
+        try:
+            while True:
+                began, why = time.monotonic(), ""
+                try:
+                    await self.whip(name)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    print(f"platform sound ({name}):", repr(e)[:300], flush=True)
+                    why = str(e) if isinstance(e, Refused) else ""
+                self.mark(name, "erro", why or tr("O som não está a chegar à plataforma. A tentar de novo."))
+                wait = 1 if time.monotonic() - began > 20 else min(wait * 2, 10)
+                await asyncio.sleep(wait)
+        finally:
+            self.state.pop(name, None)
 
-    async def whip(self):
+    async def whip(self, name):
         """One WebRTC session. Returns when it breaks."""
         import aiohttp
         from aiortc import MediaStreamTrack, RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
         from av import AudioFrame
-        w, up = self.welcome, self
-        url = urljoin(self.url + "/", w.get("whip") or "whip")
+        w = self.welcome
+        url = urljoin(self.url + "/", w.get("whipFloor" if name == "floor" else "whip") or "whip")
         # The room's key is only for the room's own address. Another media server needs its own.
         same = urlsplit(url)[:2] == urlsplit(self.url)[:2]
         key = w.get("whipKey") or (self.key if same else "")
@@ -252,18 +280,19 @@ class Uplink(threading.Thread):
             at = 0
 
             async def recv(self):
-                a = await up.blocks.get()
+                a = await blocks.get()
                 f = AudioFrame.from_ndarray((np.clip(a, -1, 1) * 32767).astype(np.int16).reshape(1, -1), format="s16", layout="stereo")
                 f.sample_rate, f.pts, f.time_base = 48000, self.at, fractions.Fraction(1, 48000)
                 self.at += len(a)
                 return f
         pc, broken, place = RTCPeerConnection(RTCConfiguration(iceServers=ice)), asyncio.Event(), None
-        self.blocks, track = asyncio.Queue(), Desk()
+        blocks, track = asyncio.Queue(), Desk()
+        self.blocks[name] = blocks
 
         @pc.on("connectionstatechange")
         async def changed():
             if pc.connectionState == "connected":
-                self.tell(sound="ligado")
+                self.mark(name, "ligado")
             elif pc.connectionState in ("failed", "closed", "disconnected"):
                 broken.set()
         try:
@@ -271,7 +300,10 @@ class Uplink(threading.Thread):
             await pc.setLocalDescription(await pc.createOffer())
             async with self.http.post(url, data=pc.localDescription.sdp, headers={**head, "Content-Type": "application/sdp"}, timeout=aiohttp.ClientTimeout(total=15)) as r:
                 if r.status not in (200, 201):
-                    raise ConnectionError(f"WHIP {r.status}")
+                    print(f"platform sound ({name}): {r.status} from {url}", flush=True)
+                    raise Refused({404: tr("A plataforma não tem o servidor de som ligado."), 405: tr("A plataforma não tem o servidor de som ligado."),
+                                   401: tr("O servidor de som recusou a chave."), 403: tr("O servidor de som recusou a chave.")}.get(
+                                       r.status, tr("O servidor de som respondeu com o erro {n}.", n=r.status)))
                 answer = await r.text()
                 if r.headers.get("Location"):
                     place = urljoin(str(r.url), r.headers["Location"])
@@ -281,10 +313,11 @@ class Uplink(threading.Thread):
                     break
                 await asyncio.sleep(1)
             else:
-                raise ConnectionError("no media path")
+                raise Refused(tr("O som não passa na rede: falta abrir a porta UDP do servidor de som, ou este local bloqueia-a."))
             await broken.wait()
         finally:
-            self.blocks = None
+            if self.blocks.get(name) is blocks:
+                del self.blocks[name]
             track.stop()
             await pc.close()
             if place:

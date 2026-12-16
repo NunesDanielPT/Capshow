@@ -18,13 +18,13 @@ MACHINE = dict(audio=dict(kind="device", device="", channels=[0], url="", gain=0
                listen=dict(device="", volume=70, src="input"),
                mix=dict(input=dict(db=0, mute=False), voice=dict(db=0, mute=False), master=dict(db=0, mute=False), duck=False, duckDb=-15,
                         card=dict(on=True, src="voice", db=0, device=""), ndi=dict(on=False, src="master", db=0),
-                        hdmi=dict(on=False, src="master", db=0, device=""), deck=dict(on=False, src="master", db=0), web=dict(on=False, src="master", db=0), room=dict(on=True, src="voice", db=0)),
+                        hdmi=dict(on=False, src="master", db=0, device=""), deck=dict(on=False, src="master", db=0), web=dict(on=False, src="master", db=0), room=dict(on=True, src="both", db=0)),
                ndi=dict(on=False, name="CAPSHOW", content="original"),
                web=dict(on=False, ip="0.0.0.0", port=8711),
                hdmi=dict(monitor="", content="original", key="#00B140"),
                # way: "two" (fill and key on two outputs), "external" (the card splits them), "chroma" or "internal" (over its input)
                deck=dict(on=False, way="", fill="", key="", mode="Hp50", color="#00B140", content="original"),
-               room=dict(on=False, url="", key=""), event="")
+               room=dict(on=False, url="", key="", split=True), event="")
 
 
 def new_event(name):
@@ -52,6 +52,8 @@ class Settings:
         self.machine = merge(MACHINE, saved)
         if "mix" not in saved and saved.get("voice", {}).get("device"):  # 0.3 kept the voice output here
             self.machine["mix"]["card"]["device"] = saved["voice"]["device"]
+        if "split" not in saved.get("room", {}):  # 0.6.0 could only send one sound, mixed or not
+            self.machine["mix"]["room"]["src"] = "both"
         self.events = d.get("events") or [new_event("Evento 1")]
         for e in self.events:
             for k, v in new_event("").items():

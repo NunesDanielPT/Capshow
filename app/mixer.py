@@ -114,7 +114,13 @@ class Mixer(threading.Thread):
             sinks = list(self.sinks.items())
         for name, sink in sinks:
             o = m[name]
-            if o["src"] in ch:
+            if o["src"] == "both":
+                # Two sounds side by side: what was said, never lowered for the translator, and the translator.
+                k = self._smooth("out-" + name, gain(o["db"]))
+                pair = [soft(seen[s] * (not m[s]["mute"]) * k) for s in ("input", "voice")]
+                seen[name] = soft(pair[0] + pair[1])
+                sink(pair)
+            elif o["src"] in ch:
                 # A single channel on its own goes out at full level: this output's fader sets it.
                 base = ch["master"] if o["src"] == "master" else seen[o["src"]] * (not m[o["src"]]["mute"])
                 block = soft(base * self._smooth("out-" + name, gain(o["db"])))

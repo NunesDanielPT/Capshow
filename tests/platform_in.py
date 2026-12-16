@@ -17,7 +17,7 @@ KEY = "chave-de-teste"
 class Platform:
     def __init__(self):
         self.got, self.phrases, self.sessions, self.sound, self.ws, self.pcs = [], {}, [], [], None, {}
-        self.deleted, self.delays = 0, []
+        self.deleted, self.floor, self.split = 0, [], True
 
     def allowed(self, r):
         if r.headers.get("Authorization") != "Bearer " + KEY:
@@ -31,7 +31,7 @@ class Platform:
         await ws.prepare(r)
         hello = await ws.receive_json()
         assert hello["t"] == "hello" and hello["v"] == 1
-        await ws.send_json(dict(t="welcome", v=1, name="Sala 1"))
+        await ws.send_json(dict(t="welcome", v=1, name="Sala 1", **(dict(whipFloor=f"/api/{r.match_info['room']}/floor/whip") if self.split else {})))
         await ws.send_json(dict(t="people", n=12))
         async for m in ws:
             d = json.loads(m.data)
@@ -48,13 +48,15 @@ class Platform:
         n = str(len(self.pcs) + 1)
         self.pcs[n] = pc
 
+        into = self.floor if "/floor/" in r.path else self.sound
+
         @pc.on("track")
         def track(t):
             async def hear():
                 try:
                     while True:
                         f = await t.recv()
-                        self.sound.append((time.time(), f.pts, f.to_ndarray().reshape(-1, len(f.layout.channels))[:, 0].copy()))
+                        into.append((time.time(), f.pts, f.to_ndarray().reshape(-1, len(f.layout.channels))[:, 0].copy()))
                 except Exception:
                     pass
             asyncio.ensure_future(hear())
@@ -70,18 +72,19 @@ class Platform:
 
     async def start(self, port):
         a = web.Application()
-        a.add_routes([web.get("/api/{room}/capshow", self.captions), web.post("/api/{room}/whip", self.whip), web.delete("/api/{room}/whip/{n}", self.whip_end)])
+        a.add_routes([web.get("/api/{room}/capshow", self.captions), web.post("/api/{room}/whip", self.whip), web.post("/api/{room}/floor/whip", self.whip), web.delete("/api/{room}/whip/{n}", self.whip_end), web.delete("/api/{room}/floor/whip/{n}", self.whip_end)])
         self.runner = web.AppRunner(a)
         await self.runner.setup()
         await web.TCPSite(self.runner, "127.0.0.1", port, reuse_address=True).start()
 
-    def heard(self):
+    def heard(self, sound=None):
         """(seconds, peak, samples lost on the way)"""
-        if not self.sound:
+        sound = self.sound if sound is None else sound
+        if not sound:
             return 0, 0, 0
-        pts = [p for _, p, _ in self.sound]
+        pts = [p for _, p, _ in sound]
         steps = np.diff(pts)
-        return sum(len(a) for _, _, a in self.sound) / 48000, float(max(np.abs(a).max() for _, _, a in self.sound) / 32768), int((steps[steps > 0] - 960).sum())
+        return sum(len(a) for _, _, a in sound) / 48000, float(max(np.abs(a).max() for _, _, a in sound) / 32768), int((steps[steps > 0] - 960).sum())
 
 
 if __name__ == "__main__":

@@ -46,7 +46,7 @@ async def main():
         x = uplink.Uplink(f"http://127.0.0.1:{PORT}/api/{room}", key, "0", lambda who, i: seen.append(i))
         ups.append(x)
         return x
-    for args, word in ((dict(key="errada"), "chave"), (dict(room="outra"), "não existe")):
+    for args, word in ((dict(key="errada"), "chave"), (dict(room="outra"), "não encontra")):
         seen.clear()
         x = up(**args)
         x.start()
@@ -58,14 +58,14 @@ async def main():
     u.start()
     check_("connected", await until(lambda: seen and seen[-1]["state"] == "ligada" and seen[-1]["people"] == 12), seen[-1:])
     u.begin(dict(id="s1", event="E", lang="pt", target="en"))
-    u.set_sound(True)
+    u.set_sound("both")
     stop = threading.Event()
 
     def desk():
         t0, i = time.perf_counter(), 0
         while not stop.is_set():
             t = (np.arange(960) + i * 960) / 48000
-            u.sound(np.repeat((0.5 * np.sin(2 * np.pi * 443 * t))[:, None], 2, 1).astype(np.float32))
+            u.sound([np.repeat((0.5 * np.sin(2 * np.pi * f * t))[:, None], 2, 1).astype(np.float32) for f in (300, 900)])
             i += 1
             time.sleep(max(0, t0 + i * 0.02 - time.perf_counter()))
     threading.Thread(target=desk, daemon=True).start()
@@ -80,9 +80,18 @@ async def main():
     check_("phrases", await until(lambda: len(p.phrases) == 5 and all(x.get("tr") for x in p.phrases.values())))
     check_("clear and hide", await until(lambda: {"t": "clear"} in p.got and {"t": "show", "on": False} in p.got))
     p.sound.clear()
+    p.floor.clear()
     await asyncio.sleep(5)
     s, peak, lost = p.heard()
     check_("5 s of sound", 4.7 < s < 5.3 and 0.4 < peak < 0.6 and lost == 0, round(s, 2), round(peak, 2), lost)
+
+    s, peak, lost = p.heard(p.floor)
+    check_("5 s of floor", 4.7 < s < 5.3 and 0.4 < peak < 0.6 and lost == 0, round(s, 2), round(peak, 2), lost)
+
+    def pitch(sound):
+        a = np.concatenate([x for _, _, x in sound][-100:]).astype(float)
+        return round(float(np.fft.rfftfreq(len(a), 1 / 48000)[np.abs(np.fft.rfft(a)).argmax()]))
+    check_("floor and translation each in their place", abs(pitch(p.floor) - 300) < 5 and abs(pitch(p.sound) - 900) < 5, pitch(p.floor), pitch(p.sound))
 
     # The internet goes away while people speak.
     await p.ws.close()
@@ -93,13 +102,15 @@ async def main():
     for n in range(6, 9):
         u.phrase(row(n, tr=f"Phrase {n}", to="en"))
     q = Platform()
+    q.split = False  # comes back as an older platform, with a single sound
     await asyncio.sleep(1)
     await q.start(PORT)
     check_("comes back by itself, with what was missed", await until(lambda: len(q.phrases) == 8 and q.sessions, 25), len(q.phrases))
     check_("still hidden", await until(lambda: {"t": "show", "on": False} in q.got))
     check_("sound comes back", await until(lambda: q.heard()[0] > 1, 25), q.heard())
+    check_("older platform gets only the translation", not q.floor and abs(pitch(q.sound) - 900) < 5 and "floor" in seen[-1]["why"], seen[-1:])
     u.set_sound(False)
-    check_("sound off ends the session", await until(lambda: q.deleted == 1 and seen[-1]["sound"] == ""), q.deleted)
+    check_("sound off ends the session", await until(lambda: q.deleted >= 1 and seen[-1]["sound"] == ""), q.deleted)
     u.end()
     check_("end", await until(lambda: q.sessions[-1]["live"] is False))
     stop.set()

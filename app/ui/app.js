@@ -352,9 +352,9 @@ function desk() {
       x.top.append(src, T('O que envia')); x.foot.append(on, ...(dev ? [dev] : []), note);
       all.push(() => {
         const o = X()[k], m = S.machine;
-        x.paint(); pressed(on, o.on); on.textContent = T(o.on ? 'Ligada' : 'Desligada'); refill(src, FROM, o.src);
+        x.paint(); pressed(on, o.on); on.textContent = T(o.on ? 'Ligada' : 'Desligada'); refill(src, k === 'room' ? [['both', 'Floor e tradutor'], ...FROM] : FROM, o.src);
         if (dev) refill(dev, Object.fromEntries([['', k === 'card' ? 'Saída predefinida do Windows' : 'Escolher…'], ...lists.outputs.map(d => [d.name, d.name])]), o.device);
-        const why = S.cards[k] || (!o.on ? '' : k === 'ndi' && !m.ndi.on ? 'Liga o NDI no Direto.' : k === 'web' && !m.web.on ? 'Liga a página web no Direto.' : k === 'room' && !m.room.on ? 'Liga a Plataforma no Direto.' : k === 'room' && S.room.sound === 'erro' ? 'O som não está a chegar à plataforma. A tentar de novo.' : k === 'deck' && !m.deck.on ? 'Liga o Blackmagic no Direto.' : k === 'hdmi' && !o.device ? 'Escolhe a saída de som do ecrã.' : o.src === 'voice' && !m.voice.on ? 'A voz está desligada.' : '');
+        const why = S.cards[k] || (!o.on ? '' : k === 'ndi' && !m.ndi.on ? 'Liga o NDI no Direto.' : k === 'web' && !m.web.on ? 'Liga a página web no Direto.' : k === 'room' && !m.room.on ? 'Liga a Plataforma no Direto.' : k === 'room' && S.room.why ? S.room.why : k === 'deck' && !m.deck.on ? 'Liga o Blackmagic no Direto.' : k === 'hdmi' && !o.device ? 'Escolhe a saída de som do ecrã.' : (o.src === 'voice' || o.src === 'both') && !m.voice.on ? 'A voz está desligada.' : '');
         note.className = why ? 'bad' : ''; note.textContent = T(why || (k === 'web' && o.on ? (S.web.hearers === 1 ? '1 a ouvir' : '{n} a ouvir') : ''), {n: S.web.hearers});
         x.root.classList.toggle('off', !o.on || !!why);
       });
@@ -522,9 +522,9 @@ function settings(force) {
           return el('section', {id: 'plataforma'}, h('Plataforma de eventos'), hint('Envia as legendas, a tradução e o som para a sala do evento na internet, para cada pessoa acompanhar no telemóvel.'),
             row('Endereço da sala', text(r.url, v => send('room', {url: v}))),
             row('Chave', el('input', {type: 'password', autocomplete: 'off', placeholder: T(R.key ? 'Guardada neste computador' : 'Cola aqui a chave da sala'), onchange: e => { const x = e.target.value; e.target.blur(); if (x.trim()) send('room', {key: x}); }})),
-            R.msg ? status('bad', R.msg) : R.state === 'ligada' ? status('ok', !M.mix.room.on ? 'Ligada, só com legendas.' : R.sound === 'ligado' ? 'Ligada, com legendas e som.' : 'Ligada. O som está a ligar…') : R.state ? status('', 'A ligar…') : null,
+            R.msg ? status('bad', R.msg) : R.state === 'ligada' ? status('ok', !M.mix.room.on ? 'Ligada, só com legendas.' : R.why ? 'Ligada, com legendas. ' + R.why : R.sound === 'ligado' ? 'Ligada, com legendas e som.' : 'Ligada. O som está a ligar…') : R.state ? status('', 'A ligar…') : null,
             el('div', {}, el('button', {textContent: T(r.on ? 'Desligar' : 'Ligar'), disabled: !r.url, onclick: () => send('room', {on: !r.on})}), ' ', el('button', {textContent: T('Abrir a Mesa'), onclick: () => tab('som')})),
-            hint('O endereço e a chave vêm do painel da plataforma. Na Mesa escolhes que som envia: só o tradutor, a entrada ou o Master. Se a internet falhar, volta a ligar sozinho e envia as frases que faltaram.'));
+            hint('O endereço e a chave vêm do painel da plataforma. De origem envia dois sons separados, o floor (a entrada) e o tradutor, e cada pessoa escolhe o que ouve. Podes mudar na Mesa. Se a internet falhar, volta a ligar sozinho e envia as frases que faltaram.'));
         })(),
         part(h('NDI'), row('Nome na rede', text(M.ndi.name, v => send('ndi', {name: v}))), S.ndi.msg ? status('bad', S.ndi.msg) : null, hint('1920 × 1080, 25 imagens por segundo, com transparência e com o som que escolheres na Mesa.')),
         part(h('Página web'), row('Placa de rede', sel(Object.fromEntries([['0.0.0.0', 'Todas'], ...lists.ips.map(i => [i, i === '127.0.0.1' ? 'Só neste computador' : i])]), M.web.ip, v => send('web', {ip: v}))), row('Porta', text(M.web.port, v => /^\d+$/.test(v) ? send('web', {port: +v}) : notice('A porta é um número.'), false, 's')),

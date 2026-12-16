@@ -9,7 +9,7 @@ Each room has one address and one key, for example `https://events.example.com/a
 - CAPSHOW always calls out. Nothing connects to the venue.
 - Every request carries `Authorization: Bearer KEY`. Answer 401 for a wrong key and 404 for a room that does not exist: the app shows each in words.
 - `https` is required, except for private network addresses.
-- One CAPSHOW per room and target language. For two languages, use two rooms or two addresses.
+- One CAPSHOW per room and target language.
 
 ## Captions: WebSocket at `ADDRESS/capshow`
 
@@ -25,6 +25,7 @@ First, CAPSHOW says `{"t":"hello","v":1,"app":"CAPSHOW","version":"0.6.0"}`. Wit
 |---|---|
 | `name` | Shown to the operator |
 | `whip` | Address for the sound, if it is not `ADDRESS/whip`. May be on another server |
+| `whipFloor` | Address for the floor: the original sound, apart from the translation. Same key and server rules |
 | `whipKey` | Key for that address. The room's key is never sent to a different server |
 | `ice` | List of `{"urls", "username", "credential"}`: STUN or TURN servers |
 
@@ -54,7 +55,10 @@ First, CAPSHOW says `{"t":"hello","v":1,"app":"CAPSHOW","version":"0.6.0"}`. Wit
 Standard WebRTC ingest (WHIP, RFC 9725): `POST` with the SDP offer, `201` with the answer and a `Location`, `DELETE` on that address at the end. Opus, 48 kHz stereo, send only. No trickle ICE.
 
 - It starts after `welcome` and only while the Platform channel is on in the desk.
-- The operator chooses translator only, input only, or both mixed.
+- **Two sounds (0.6.1 or later):** if `welcome` has `whipFloor`, CAPSHOW opens two sessions. `whip` carries only the translation and `whipFloor` only the floor, never lowered while the translator speaks.
+- On the phone, compare the chosen language with `lang` of the last `session`: if they match play the floor, otherwise the translation. `lang` can change during the event, so decide again on every `session`.
+- Without `whipFloor`, only the translation is sent, to `whip`.
+- The operator can instead send a single sound to `whip`: translator, input, or both mixed.
 - The media server needs a public address and an open UDP port. Some venues block UDP: offer a TURN server over TCP or TLS in `ice`.
 
 ## Delay

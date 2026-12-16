@@ -71,7 +71,7 @@ class App:
         self.cards, self.card_msg = {}, {"card": "", "hdmi": ""}
         self.deck_closing = False
         self.deck, self.deck_opts, self.deck_msg, self.deck_up, self.deck_info = None, None, "", {}, dict(driver=True, cards=[])
-        self.up, self.up_info = None, dict(state="", msg="", name="", sound="", people=None)
+        self.up, self.up_info = None, dict(state="", msg="", name="", sound="", why="", people=None)
         self.hearers = {}  # browser listeners: queue -> quality
         self.heard = []
         i18n.current[0] = self.set.machine["ui"] or "pt"
@@ -310,7 +310,7 @@ class App:
 
         self.desk.route("room", self.up.sound if self.up and m["room"]["on"] else None)
         if self.up:
-            self.up.set_sound(m["room"]["on"])
+            self.up.set_sound(m["room"]["on"] and ("both" if m["room"]["src"] == "both" else "one"))
 
     # ---------- event platform ----------
     def when(self, t):
@@ -333,7 +333,7 @@ class App:
             self.desk.route("room", None)
             self.up.close()
             self.up = None
-        self.up_info = dict(state="", msg="", name="", sound="", people=None)
+        self.up_info = dict(state="", msg="", name="", sound="", why="", people=None)
         if r["on"] and r["url"]:
             loop = asyncio.get_running_loop()
             self.up_info["state"] = "a ligar"
@@ -858,7 +858,7 @@ class App:
                 for k in ("mute", "on"):
                     if k in m and k in o:
                         o[k] = bool(m[k])
-                if m.get("src") in mixer.SOURCES and "src" in o:
+                if "src" in o and (m.get("src") in mixer.SOURCES or (m.get("src") == "both" and ch == "room")):
                     o["src"] = m["src"]
                 if "device" in m and "device" in o:
                     o["device"] = str(m["device"])

@@ -1,7 +1,7 @@
-- Event platform: send captions, translation and sound to the event's room on the internet
-- Sound by WebRTC, for the shortest delay, with its own channel on the desk: translator, input or master
-- Nothing to open on the venue's network, and it reconnects by itself, sending the phrases that were missed
+- Event platform: the floor and the translation now go as two separate sounds, so each person picks the original or the translation
+- Says why sound is not reaching the platform: no sound server, wrong key, or blocked network port
+- Clearer message when the platform can't be found
 
-It needs a platform that receives this format: see docs/PLATFORM.md.
+Existing setups change to "Floor and translator" by themselves. You can choose a single sound in Desk, Platform.
 
-Update from ShowKit or from the yellow button in the app. Models are not downloaded again; a small component is added the first time it opens.
+Update from ShowKit or from the yellow button in the app. Nothing already downloaded is downloaded again.
