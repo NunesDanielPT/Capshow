@@ -65,7 +65,12 @@ def pip(*args):
 def install(kind):
     reinstall = ["--reinstall-package", "torch"] if (VENV / "motor.txt").exists() else []
     if kind == "amd":
-        pip(*reinstall, *AMD)
+        # uv refuses AMD's wheels (an "amdclang++" command name), so these go through pip, without a cache outside this folder.
+        pip("pip")
+        cmd = [str(VENV / "Scripts" / "python.exe"), "-m", "pip", "install", "--no-cache-dir", "--disable-pip-version-check", *AMD]
+        print("+", " ".join(cmd[1:])[:300], flush=True)
+        if subprocess.run(cmd).returncode:
+            sys.exit(1)
     else:
         pip(*reinstall, "torch", "--torch-backend=" + {"nvidia": "auto", "intel": "xpu", "cpu": "cpu"}[kind])
     (VENV / "motor.txt").write_text(kind)
