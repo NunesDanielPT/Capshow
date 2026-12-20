@@ -5,7 +5,7 @@
 ## Decisions
 
 - **Platform:** Windows, a WebView2 window in C# over a local Python server. The speech engine (Nemotron 3.5) runs in its own process and restarts without dropping the outputs.
-- **Hardware:** must run on an RTX 4060 laptop. The app detects the GPU and suggests a setup; stronger machines can pick a larger model.
+- **Hardware:** must run on an RTX 4060 laptop, and on any other PC: AMD (ROCm) and Intel (XPU) cards, or the processor as the last resort. The app detects the GPU and suggests a setup; stronger machines can pick a larger model.
 - **Audio in:** sound card, Dante (Dante Virtual Soundcard) or a network stream. Speech only.
 - **Languages:** European Portuguese and English, switched by hand with one button.
 - **Delay, set per project:** Fast (about 1 s) or Reliable (about 1.5 s, the most this engine can use).

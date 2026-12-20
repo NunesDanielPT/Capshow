@@ -82,7 +82,8 @@ def install(pack):
     if pack == "voz":
         say("sopro, torchaudio, num2words")
         # --no-deps keeps the graphics-card build of PyTorch that is already here.
-        pip("--no-deps", "sopro==2.2.0", "torchaudio", "soundfile", "num2words", "docopt", "cffi", "pycparser")
+        from pick_torch import audio_args
+        pip("--no-deps", "sopro==2.2.0", *audio_args(), "soundfile", "num2words", "docopt", "cffi", "pycparser")
     fetch(langs.repos(pack))
     langs.mark(pack).write_text("ok")
 

@@ -1,4 +1,5 @@
-- Event platform: changing language in the middle of a session now tells the platform at once, so each phone switches between the original sound and the translation
-- The phrase being said when the language changes is still translated to the previous language
+- Runs on any PC: the setup now finds the graphics card and installs the right engine for it. NVIDIA cards, AMD Radeon RX 7000/9000 and Ryzen AI, and Intel Arc and Core Ultra all work
+- Any other computer runs on the processor. It works, with captions arriving later, and the app says so
+- If the graphics card fails with the engine, the setup and the app move to the processor by themselves instead of stopping
 
-Update from ShowKit or from the yellow button in the app. Nothing already downloaded is downloaded again.
+Update from ShowKit or from the yellow button in the app. Computers that are already prepared keep their engine and download nothing again.

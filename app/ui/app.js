@@ -173,7 +173,7 @@ function clock() {
     const s = Math.max(0, Math.floor(Date.now() / 1000 - S.since)), z = x => String(x).padStart(2, '0');
     const engine = E.state !== 'ready' ? T('Motor a reiniciar') : lag == null ? T('Ao vivo') : T('Ao vivo, atraso {s} s', {s: num(lag)});
     p.replaceChildren(el('strong', {textContent: `${z(s / 3600 | 0)}:${z((s / 60 | 0) % 60)}:${z(s % 60)}`}), engine);
-  } else p.textContent = E.state === 'ready' ? T('Pronto') + (E.gpu ? ', ' + E.gpu.replace('NVIDIA GeForce ', '') : '') : E.state === 'loading' ? T('Motor a carregar…') : E.state === 'error' ? T('O motor falhou: {x}', {x: E.text}) : '';
+  } else p.textContent = E.state === 'ready' ? T('Pronto') + (E.gpu ? ', ' + T(E.gpu.replace(/^(NVIDIA GeForce |AMD |Intel\(R\) )/, '')) : '') : E.state === 'loading' ? T('Motor a carregar…') : E.state === 'error' ? T('O motor falhou: {x}', {x: E.text}) : '';
 }
 const num = (v, d = 1) => ui === 'pt' ? v.toFixed(d).replace('.', ',') : v.toFixed(d);
 setInterval(clock, 500);
@@ -599,7 +599,7 @@ function about() {
   const mark = $('header .mark').cloneNode(true), part = (t, ...k) => el('section', {}, el('h2', {textContent: T(t)}), ...k), p = t => el('p', {textContent: T(t)});
   $('#about').replaceChildren(
     el('div', {className: 'who'}, mark, el('div', {}, el('h1', {textContent: 'CAPSHOW'}), p('Legendas e tradução ao vivo para eventos. Criado por Daniel Nunes.'))),
-    part('O que faz', p('O CAPSHOW ouve o que se diz em palco, escreve-o em legendas e traduz para outra língua, em texto e em voz. Tudo corre na placa gráfica deste computador: depois de preparado, funciona sem internet e o som do evento não sai daqui.'),
+    part('O que faz', p('O CAPSHOW ouve o que se diz em palco, escreve-o em legendas e traduz para outra língua, em texto e em voz. Tudo corre neste computador, na placa gráfica (NVIDIA, AMD ou Intel) ou no processador: depois de preparado, funciona sem internet e o som do evento não sai daqui.'),
       p('É feito por inteligência artificial e comete erros, sobretudo com nomes, várias pessoas a falar ao mesmo tempo ou som fraco. Faz sempre um ensaio antes do evento.')),
     part('Como usar', el('ol', {className: 'steps'}, ...STEPS.map(([a, b]) => el('li', {}, el('div', {}, el('b', {textContent: T(a)}), T(b)))))),
     part('Versão e atualizações', el('dl', {}, el('dt', {textContent: T('Versão')}), el('dd', {textContent: S.version || '–'}), el('dt', {textContent: T('Estado')}), el('dd', {id: 'verline'}), el('dt', {textContent: T('Autor')}), el('dd', {textContent: 'Daniel Nunes'})),

@@ -10,7 +10,47 @@ concurrency:
 permissions:
   contents: write
 jobs:
+  engines:
+    # The engine builds for Intel and AMD cards must install next to the app's components and load.
+    # This runner has neither card, so the engines run on its processor here.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [intel, amd]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the ${{ matrix.backend }} engine the way setup.bat does
+        env:
+          CAPSHOW_BACKEND: ${{ matrix.backend }}
+          PYTHONUTF8: "1"
+        run: |
+          New-Item -ItemType Directory ferramentas | Out-Null
+          Invoke-WebRequest https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip -OutFile uv.zip
+          Expand-Archive uv.zip ferramentas
+          ferramentas\uv.exe venv --python 3.12 .venv; if ($LASTEXITCODE) { exit 1 }
+          .venv\Scripts\python.exe app\pick_torch.py; if ($LASTEXITCODE) { exit 1 }
+          .venv\Scripts\python.exe -c "import importlib.metadata as m; print('torch==' + m.version('torch'))" > .venv\torch.txt
+          ferramentas\uv.exe pip install --python .venv -r app\requirements.txt --constraint .venv\torch.txt; if ($LASTEXITCODE) { exit 1 }
+          $a = .venv\Scripts\python.exe -c "import sys; sys.path.insert(0, 'app'); from pick_torch import audio_args; print(' '.join(audio_args()))"
+          ferramentas\uv.exe pip install --python .venv --no-deps sopro==2.2.0 $a.Split(' ') soundfile num2words docopt cffi pycparser; if ($LASTEXITCODE) { exit 1 }
+          Get-Content .venv\torch.txt
+          .venv\Scripts\python.exe -c "import importlib.metadata as m; print('after:', m.version('torch'), m.version('torchaudio'))"
+      - name: Load the engines (on the processor, as this runner has no such card)
+        env:
+          PYTHONUTF8: "1"
+          CAPSHOW_DEVICE: cpu
+        run: |
+          .venv\Scripts\python.exe -c "import sys; sys.path.insert(0, 'app'); import torch, transformers, torchaudio, sopro; from transformers import AutoModelForRNNT, MarianMTModel; import device; print(torch.__version__, device.pick())"
+          if ($LASTEXITCODE) { exit 1 }
+          .venv\Scripts\python.exe app\check_gpu.py
+          if ($LASTEXITCODE) { exit 1 }
   build:
+    needs: engines
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -61,8 +101,6 @@ jobs:
           & $iscc "/DAppVersion=$v" installer\capshow.iss
           if ($LASTEXITCODE) { exit 1 }
       - name: Install like ShowKit does, open, prepare engines, uninstall
-        env:
-          CAPSHOW_CPU: "1"
         run: |
           $ErrorActionPreference = 'Stop'
           $silent = '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
@@ -113,7 +151,6 @@ jobs:
       - name: Caption real speech, translate, NDI, web page
         timeout-minutes: 25
         env:
-          CAPSHOW_CPU: "1"
           PYTHONUTF8: "1"
           CAPSHOW_TOKEN: ${{ github.token }}
         run: |

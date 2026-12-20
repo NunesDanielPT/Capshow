@@ -303,9 +303,8 @@ class MainForm : Form
     string Check()
     {
         long free = new DriveInfo(Path.GetPathRoot(root)).AvailableFreeSpace / 1000000000;
-        bool cpu = Environment.GetEnvironmentVariable("CAPSHOW_CPU") != null;
-        bool gpu = cpu || File.Exists(Path.Combine(Environment.SystemDirectory, "nvidia-smi.exe"));
-        return "{\"free\":" + free + ",\"gpu\":" + (gpu ? "true" : "false") + "}";
+        // Any computer works: the setup picks NVIDIA, AMD, Intel or the processor by itself.
+        return "{\"free\":" + free + ",\"gpu\":true}";
     }
 
     void RunSetup()

@@ -2,7 +2,7 @@
 
 # CAPSHOW
 
-Live captions and translation for events on Windows. Speech from the sound desk, Dante or a stream becomes captions in European Portuguese or English, translated into the other language. Everything runs locally on the GPU and works without internet after the first setup. Part of [ShowKit](https://github.com/NunesDanielPT/launcher-catalog).
+Live captions and translation for events on Windows. Speech from the sound desk, Dante or a stream becomes captions in European Portuguese or English, translated into the other language. Everything runs locally, on the graphics card or the processor, and works without internet after the first setup. Part of [ShowKit](https://github.com/NunesDanielPT/launcher-catalog).
 
 ## Features
 
@@ -22,7 +22,7 @@ Live captions and translation for events on Windows. Speech from the sound desk,
 
 ## Install
 
-Install from ShowKit, or from [Releases](https://github.com/NunesDanielPT/Capshow/releases/latest). Needs Windows 10/11, an NVIDIA GPU and 20 GB free during the first setup. Uninstalling removes everything it downloaded and keeps your transcripts and settings.
+Install from ShowKit, or from [Releases](https://github.com/NunesDanielPT/Capshow/releases/latest). Needs Windows 10/11 and 20 GB free during the first setup. It runs on NVIDIA cards, AMD Radeon RX 7000/9000 and Ryzen AI, and Intel Arc and Core Ultra; on any other computer it runs on the processor, with captions arriving later. The setup picks the right engine by itself and falls back to the processor if the card fails. Uninstalling removes everything it downloaded and keeps your transcripts and settings.
 
 ## Use in vMix
 

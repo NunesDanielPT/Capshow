@@ -166,10 +166,11 @@ def load_marian(src, dst):
     from langs import MODELS
     from ptpt import european
     repo, prefix = MODELS[src, dst]
-    cuda = torch.cuda.is_available()
+    from device import dtype, pick
+    dev = pick()[0]
     tok = AutoTokenizer.from_pretrained(repo)
-    model = MarianMTModel.from_pretrained(repo, dtype=torch.float16 if cuda else torch.float32)
-    model = model.to("cuda" if cuda else "cpu").eval()
+    model = MarianMTModel.from_pretrained(repo, dtype=dtype(dev))
+    model = model.to(dev).eval()
 
     def run(text):
         with torch.inference_mode():
@@ -215,13 +216,14 @@ class Speech:
     def __init__(self, model=None, processor=None):
         import torch
         self.torch = torch
-        cuda = torch.cuda.is_available()
+        from device import dtype, pick
+        dev = pick()[0]
         if model is None:
             from transformers import AutoModelForRNNT, AutoProcessor
             from langs import SPEECH
             processor = AutoProcessor.from_pretrained(SPEECH)
-            model = AutoModelForRNNT.from_pretrained(SPEECH, dtype=torch.float16 if cuda else torch.float32)
-        self.p, self.model = processor, model.to("cuda" if cuda else "cpu").eval()
+            model = AutoModelForRNNT.from_pretrained(SPEECH, dtype=dtype(dev))
+        self.p, self.model = processor, model.to(dev).eval()
         if self.model.generation_config.decoder_start_token_id is None:
             self.model.generation_config.decoder_start_token_id = processor.blank_token_id
 
@@ -353,20 +355,40 @@ def main():
     try:
         send(k="state", state="loading")
         gpu = "Simulação"
-        speech = FakeSpeech() if fake else Speech()
-        if not fake:
-            import torch
-            gpu = torch.cuda.get_device_name() if torch.cuda.is_available() else "CPU"
-            for pair in (("pt", "en"), ("en", "pt")):
-                trans.models[pair] = load_marian(*pair)
-            # Warm-up on noise, with its output thrown away.
-            class Mute(Segmenter):
-                def add(self, *_): pass
-            warm = Feed()
-            warm.start()
-            warm.push((np.random.default_rng(0).normal(0, 0.01, SR * 4)).astype(np.float32))
-            warm.stop()
-            speech.session(warm, 0, "pt", "rapido", Mute(lambda *_: None), lambda: False)
+        if fake:
+            speech = FakeSpeech()
+        else:
+            from device import pick
+
+            def start():
+                s = Speech()
+                trans.models.clear()
+                for pair in (("pt", "en"), ("en", "pt")):
+                    trans.models[pair] = load_marian(*pair)
+                # Warm-up on noise, with its output thrown away. It also proves the card can run it all.
+                class Mute(Segmenter):
+                    def add(self, *_): pass
+                warm = Feed()
+                warm.start()
+                warm.push((np.random.default_rng(0).normal(0, 0.01, SR * 4)).astype(np.float32))
+                warm.stop()
+                s.session(warm, 0, "pt", "rapido", Mute(lambda *_: None), lambda: False)
+                trans.models[("pt", "en")]("Bom dia.")
+                return s
+            dev, gpu = pick()
+            try:
+                speech = start()
+            except Exception:
+                if dev == "cpu":
+                    raise
+                import traceback
+                traceback.print_exc()
+                os.environ["CAPSHOW_DEVICE"] = "cpu"
+                dev, gpu = pick()
+                speech = start()
+                send(k="warn", text="A placa gráfica não funcionou com o motor. O CAPSHOW está a usar o processador, com mais atraso.")
+            if dev == "cpu":
+                gpu = "Processador, com mais atraso"
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -401,7 +423,8 @@ def vram():
         return None
     try:
         import torch
-        return round(torch.cuda.max_memory_reserved() / 1e9, 1) if torch.cuda.is_available() else None
+        from device import peak, pick
+        return peak(pick()[0])
     except ImportError:
         return None
 

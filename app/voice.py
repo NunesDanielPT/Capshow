@@ -94,11 +94,23 @@ def main(voice):
     import torch
     from sopro import SoproTTS
     from langs import VOICE_MODEL
-    tts = SoproTTS.from_pretrained(VOICE_MODEL, device="cuda" if torch.cuda.is_available() else "cpu")
+    from device import pick
+
+    def start(dev):
+        tts = SoproTTS.from_pretrained(VOICE_MODEL, device=dev)
+        ref = tts.prepare_reference(ref_audio_path=str(Path(__file__).resolve().parent / "voices" / f"{voice}.wav"), stream=True)
+        for _ in tts.stream("Olá.", ref=ref, lang="pt"):  # compile GPU kernels now, not on air
+            pass
+        return tts, ref
+    dev = pick()[0]
+    try:
+        tts, ref = start(dev)
+    except Exception:
+        if dev == "cpu":
+            raise
+        print("voice: the graphics card failed, using the processor", file=sys.stderr, flush=True)
+        tts, ref = start("cpu")
     assert tts.sample_rate == RATE
-    ref = tts.prepare_reference(ref_audio_path=str(Path(__file__).resolve().parent / "voices" / f"{voice}.wav"), stream=True)
-    for _ in tts.stream("Olá.", ref=ref, lang="pt"):  # compile GPU kernels now, not on air
-        pass
     tell(k="ready")
     for line in sys.stdin:
         m = json.loads(line)
